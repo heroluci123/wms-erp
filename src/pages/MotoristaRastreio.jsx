@@ -144,11 +144,26 @@ export function MotoristaRastreio() {
   const [modalRotaConcluida, setModalRotaConcluida] = useState(null)
   const [gpsLiveAtivo, setGpsLiveAtivo] = useState(false)
   const [gpsUltimoEnvio, setGpsUltimoEnvio] = useState(null)
+  const [gpsPermState, setGpsPermState] = useState(() => {
+    if (typeof window === 'undefined' || !navigator?.geolocation) return 'INDISPONIVEL'
+    if (!window.isSecureContext) return 'NAO_SUPORTADO_HTTP'
+    return 'AGUARDANDO_ATIVACAO'
+  })
+  const [gpsErroDetalhe, setGpsErroDetalhe] = useState('')
   const [agoraTick, setAgoraTick] = useState(() => Date.now())
 
   const inputFotoPodRef = useRef(null)
   const inputFotoRecusaRef = useRef(null)
   const checklistRef = useRef(null)
+  const gpsWatchIdRef = useRef(null)
+  const gpsLastSentRef = useRef({ ts: 0, lat: null, lng: null })
+
+  // Salva a rota ativa imediatamente ao abrir o QR Code para garantir retomada automática se o app for fechado
+  useEffect(() => {
+    if (qrToken) {
+      salvarRotaAtivaLocal(qrToken)
+    }
+  }, [qrToken])
 
   const atualizarFilaLocal = useCallback(() => {
     setFilaOffline(listarFilaOffline(qrToken))
@@ -319,45 +334,192 @@ export function MotoristaRastreio() {
     return () => clearInterval(timer)
   }, [rota?.iniciado_em, rota?.status])
 
-  // Rastreamento GPS automático em tempo real (a cada 30s com app aberto, se parâmetro ativo)
+  const enviarPosicaoGpsParaCentral = useCallback(
+    async (lat, lng, { forcar = false } = {}) => {
+      if (!qrToken || !online) return false
+      const now = Date.now()
+      const last = gpsLastSentRef.current
+      const distOk =
+        last.lat == null ||
+        last.lng == null ||
+        Math.abs(last.lat - lat) > 0.0002 ||
+        Math.abs(last.lng - lng) > 0.0002
+      if (!forcar && now - last.ts < 15_000 && !distOk) {
+        return true
+      }
+      if (!forcar && now - last.ts < 8_000) {
+        return true
+      }
+      gpsLastSentRef.current = { ts: now, lat, lng }
+      try {
+        await roteirizacaoQueries.atualizarLocalizacaoPublica(qrToken, { lat, lng })
+        setGpsLiveAtivo(true)
+        setGpsPermState('ATIVO')
+        setGpsErroDetalhe('')
+        setGpsUltimoEnvio(new Date().toISOString())
+        return true
+      } catch {
+        return false
+      }
+    },
+    [qrToken, online],
+  )
+
+  const pararWatchGps = useCallback(() => {
+    if (gpsWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      try {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current)
+      } catch {
+        /* ignore */
+      }
+      gpsWatchIdRef.current = null
+    }
+  }, [])
+
+  const iniciarWatchGps = useCallback(() => {
+    if (typeof window === 'undefined' || !navigator?.geolocation || !window.isSecureContext) return
+    if (gpsWatchIdRef.current !== null) return
+    try {
+      gpsWatchIdRef.current = navigator.geolocation.watchPosition(
+        (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(7))
+          const lng = Number(pos.coords.longitude.toFixed(7))
+          setGpsPermState('ATIVO')
+          setGpsLiveAtivo(true)
+          setGpsErroDetalhe('')
+          enviarPosicaoGpsParaCentral(lat, lng, { forcar: false })
+        },
+        (geoErr) => {
+          if (geoErr?.code === 1) {
+            setGpsPermState('NEGADO')
+            setGpsLiveAtivo(false)
+            setGpsErroDetalhe('Permissão de localização bloqueada no navegador.')
+            pararWatchGps()
+          } else if (geoErr?.code === 2) {
+            setGpsErroDetalhe('Sinal GPS fraco no momento — tentando novamente...')
+          }
+        },
+        { enableHighAccuracy: true, maximumAge: 15_000, timeout: 15_000 },
+      )
+    } catch {
+      /* ignore */
+    }
+  }, [enviarPosicaoGpsParaCentral, pararWatchGps])
+
+  // Ativação disparada por TOQUE do usuário (essencial no iOS Safari para abrir o popup nativo de permissão!)
+  const ativarGpsTempoReal = useCallback(
+    ({ mostrarToast = false } = {}) => {
+      if (typeof window === 'undefined' || !navigator?.geolocation) {
+        setGpsPermState('INDISPONIVEL')
+        return
+      }
+      if (!window.isSecureContext) {
+        setGpsPermState('NAO_SUPORTADO_HTTP')
+        if (mostrarToast) {
+          setErro('No iPhone, o Safari só libera o GPS em links seguros (HTTPS). No link local HTTP o GPS fica bloqueado pelo próprio iOS.')
+        }
+        return
+      }
+
+      setEnviandoGps(true)
+      setGpsPermState('SOLICITANDO')
+      setGpsErroDetalhe('')
+      // Chamada síncrona direta no clique do usuário -> garante que o iOS abra o alerta "Permitir localização?"
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(7))
+          const lng = Number(pos.coords.longitude.toFixed(7))
+          setGpsPermState('ATIVO')
+          setGpsLiveAtivo(true)
+          iniciarWatchGps()
+          const ok = await enviarPosicaoGpsParaCentral(lat, lng, { forcar: true })
+          setEnviandoGps(false)
+          if (mostrarToast && ok) {
+            setMsgSucesso(`Localização GPS ativada e enviada para a Control Tower (${lat.toFixed(4)}, ${lng.toFixed(4)})!`)
+          }
+        },
+        (geoErr) => {
+          setEnviandoGps(false)
+          if (geoErr?.code === 1) {
+            setGpsPermState('NEGADO')
+            setGpsLiveAtivo(false)
+            setGpsErroDetalhe('Permissão de localização negada. Ative em Ajustes > Privacidade > Serviços de Localização > Safari.')
+            if (mostrarToast) {
+              setErro('Permissão de localização negada no aparelho. Libere em Ajustes > Safari > Localização.')
+            }
+          } else {
+            setGpsPermState('ERRO')
+            setGpsErroDetalhe('Não foi possível captar o sinal GPS agora. Toque para tentar novamente em local aberto.')
+            if (mostrarToast) {
+              setErro('Sinal GPS indisponível no momento. Tente novamente.')
+            }
+          }
+        },
+        { enableHighAccuracy: true, timeout: 12_000, maximumAge: 10_000 },
+      )
+    },
+    [enviarPosicaoGpsParaCentral, iniciarWatchGps],
+  )
+
+  // Checa permissão existente e mantém rastreamento contínuo + heartbeat de 30s enquanto rota está ativa
   useEffect(() => {
-    if (
-      !configMotorista.motorista_rastreio_gps_tempo_real ||
-      !rota ||
-      rota.status !== 'EM_ROTA' ||
-      bloqueadoPorChecklist ||
-      !online ||
-      typeof window === 'undefined' ||
-      !window.isSecureContext ||
-      !navigator?.geolocation
-    ) {
+    if (!configMotorista.motorista_rastreio_gps_tempo_real || !rota || rota.status !== 'EM_ROTA') {
+      pararWatchGps()
       setGpsLiveAtivo(false)
-      return
+      return undefined
+    }
+    if (typeof window === 'undefined' || !navigator?.geolocation) {
+      setGpsPermState('INDISPONIVEL')
+      return undefined
+    }
+    if (!window.isSecureContext) {
+      setGpsPermState('NAO_SUPORTADO_HTTP')
+      setGpsLiveAtivo(false)
+      return undefined
     }
 
     let cancelado = false
-    const enviarPingGps = async () => {
-      if (cancelado || document.visibilityState === 'hidden') return
-      const gps = await obterGpsAtual(6000)
-      if (!gps || cancelado) return
+    const verificarPermissao = async () => {
       try {
-        await roteirizacaoQueries.atualizarLocalizacaoPublica(qrToken, gps)
-        if (!cancelado) {
-          setGpsLiveAtivo(true)
-          setGpsUltimoEnvio(new Date().toISOString())
+        if (navigator.permissions?.query) {
+          const st = await navigator.permissions.query({ name: 'geolocation' })
+          if (cancelado) return
+          if (st.state === 'granted') {
+            iniciarWatchGps()
+          } else if (st.state === 'denied') {
+            setGpsPermState('NEGADO')
+            setGpsLiveAtivo(false)
+          } else {
+            setGpsPermState('AGUARDANDO_ATIVACAO')
+          }
         }
       } catch {
-        /* silencioso para não interromper motorista */
+        /* Safari iOS antigo não implementa permissions.query('geolocation') */
       }
     }
+    verificarPermissao()
 
-    enviarPingGps()
-    const intervalId = setInterval(enviarPingGps, 30_000)
+    // Heartbeat de segurança a cada 30s se GPS já estiver autorizado/ativo
+    const heartbeat = setInterval(() => {
+      if (cancelado || document.visibilityState === 'hidden') return
+      const last = gpsLastSentRef.current
+      if (gpsWatchIdRef.current !== null && last?.lat != null && last?.lng != null) {
+        enviarPosicaoGpsParaCentral(last.lat, last.lng, { forcar: true })
+      }
+    }, 30_000)
+
     return () => {
       cancelado = true
-      clearInterval(intervalId)
+      clearInterval(heartbeat)
+      pararWatchGps()
     }
-  }, [configMotorista.motorista_rastreio_gps_tempo_real, rota?.status, bloqueadoPorChecklist, online, qrToken])
+  }, [
+    configMotorista.motorista_rastreio_gps_tempo_real,
+    rota?.status,
+    iniciarWatchGps,
+    pararWatchGps,
+    enviarPosicaoGpsParaCentral,
+  ])
 
   const abrirCelebracaoConclusao = useCallback((dadosAtualizados) => {
     const r = dadosAtualizados?.rota
@@ -393,7 +555,12 @@ export function MotoristaRastreio() {
     setErro('')
     setMsgSucesso('')
     setIniciando(true)
-    const gps = await obterGpsAtual(4500)
+    // Solicita GPS síncrono no clique (dispara popup nativo no iPhone HTTPS!)
+    const gpsPromise = obterGpsAtual(5000)
+    if (configMotorista.motorista_rastreio_gps_tempo_real && typeof window !== 'undefined' && window.isSecureContext) {
+      iniciarWatchGps()
+    }
+    const gps = await gpsPromise
     const payload = {
       motorista_nome: (motoristaNome || rota?.motorista_nome || 'Motorista').trim(),
       veiculo_placa: (veiculoPlaca || rota?.veiculo_placa || 'SEM-PLACA').trim().toUpperCase(),
@@ -401,6 +568,11 @@ export function MotoristaRastreio() {
     }
     try {
       await roteirizacaoQueries.iniciarRotaPublica(qrToken, payload)
+      if (gps) {
+        setGpsLiveAtivo(true)
+        setGpsPermState('ATIVO')
+        setGpsUltimoEnvio(new Date().toISOString())
+      }
       setMsgSucesso('Rota iniciada na central! Boa viagem.')
       await carregar()
     } catch (err) {
@@ -419,7 +591,12 @@ export function MotoristaRastreio() {
       return
     }
     setIniciando(true)
-    const gps = await obterGpsAtual(4500)
+    // Chama geolocation imediatamente dentro do gesto do usuário (iOS Safari exige isso para exibir o prompt!)
+    const gpsPromise = obterGpsAtual(5000)
+    if (configMotorista.motorista_rastreio_gps_tempo_real && typeof window !== 'undefined' && window.isSecureContext) {
+      iniciarWatchGps()
+    }
+    const gps = await gpsPromise
     const payload = {
       motorista_nome: motoristaNome.trim(),
       veiculo_placa: veiculoPlaca.trim().toUpperCase(),
@@ -436,6 +613,11 @@ export function MotoristaRastreio() {
     }
     try {
       await roteirizacaoQueries.iniciarRotaPublica(qrToken, payload)
+      if (gps) {
+        setGpsLiveAtivo(true)
+        setGpsPermState('ATIVO')
+        setGpsUltimoEnvio(new Date().toISOString())
+      }
       setChecklistAberto(false)
       setMsgSucesso('Checklist confirmado e rota iniciada na central!')
       await carregar()
@@ -453,23 +635,9 @@ export function MotoristaRastreio() {
     }
   }
 
-  const handleEnviarGpsAgora = async () => {
-    setEnviandoGps(true)
+  const handleEnviarGpsAgora = () => {
     setErro('')
-    try {
-      const gps = await obterGpsAtual(7000)
-      if (!gps) {
-        setErro('Não foi possível obter a localização GPS. Verifique se a permissão de localização está ativa no Safari/celular.')
-        return
-      }
-      await roteirizacaoQueries.atualizarLocalizacaoPublica(qrToken, gps)
-      setMsgSucesso(`GPS enviado para a central (${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)})!`)
-      await carregar()
-    } catch (err) {
-      setErro(err.message || 'Erro ao enviar localização.')
-    } finally {
-      setEnviandoGps(false)
-    }
+    ativarGpsTempoReal({ mostrarToast: true })
   }
 
   const handleChegueiNoCliente = async (parada) => {
@@ -960,6 +1128,163 @@ export function MotoristaRastreio() {
             </div>
           </div>
         </div>
+
+        {/* BARRA DE LOCALIZAÇÃO GPS EM TEMPO REAL (COM ATIVAÇÃO POR TOQUE NO IPHONE) */}
+        {configMotorista.motorista_rastreio_gps_tempo_real && rota && rota.status === 'EM_ROTA' && (
+          gpsPermState === 'NAO_SUPORTADO_HTTP' ? (
+            <div
+              style={{
+                background: 'rgba(245, 158, 11, 0.14)',
+                border: '1px solid rgba(245, 158, 11, 0.45)',
+                borderRadius: 12,
+                padding: '11px 13px',
+                fontSize: 12,
+                color: '#fde68a',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 9,
+              }}
+            >
+              <AlertTriangle size={16} color="#fbbf24" style={{ flexShrink: 0, marginTop: 1 }} />
+              <div>
+                <div style={{ fontWeight: 800, color: '#fef3c7' }}>GPS ao vivo exige HTTPS no iPhone</div>
+                <div style={{ marginTop: 2, lineHeight: 1.4 }}>
+                  Você abriu por um link local (<code>http://</code>). O Safari do iPhone bloqueia o pedido de localização fora de <strong>HTTPS</strong>. No link oficial da nuvem (Vercel HTTPS), o iPhone pede permissão de GPS automaticamente.
+                </div>
+              </div>
+            </div>
+          ) : gpsPermState === 'ATIVO' ? (
+            <div
+              style={{
+                background: 'rgba(16, 185, 129, 0.14)',
+                border: '1px solid rgba(16, 185, 129, 0.45)',
+                borderRadius: 12,
+                padding: '10px 13px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                <span
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: '50%',
+                    background: '#34d399',
+                    boxShadow: '0 0 0 4px rgba(52,211,153,0.22)',
+                    animation: 'wmsPulseDot 1.6s infinite',
+                    flexShrink: 0,
+                  }}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 800, color: '#6ee7b7' }}>
+                    Localização compartilhada ao vivo
+                  </div>
+                  <div style={{ fontSize: 11, color: '#a7f3d0' }}>
+                    Control Tower acompanhando em tempo real
+                    {gpsUltimoEnvio ? ` • último envio ${fmtHora(gpsUltimoEnvio)}` : ''}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleEnviarGpsAgora}
+                disabled={enviandoGps || !online}
+                style={{
+                  background: 'rgba(16,185,129,0.22)',
+                  border: '1px solid rgba(52,211,153,0.5)',
+                  borderRadius: 8,
+                  padding: '6px 10px',
+                  color: '#ecfdf5',
+                  fontSize: 11,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                {enviandoGps ? '...' : 'Atualizar'}
+              </button>
+            </div>
+          ) : gpsPermState === 'NEGADO' ? (
+            <div
+              style={{
+                background: 'rgba(239, 68, 68, 0.14)',
+                border: '1px solid rgba(239, 68, 68, 0.5)',
+                borderRadius: 12,
+                padding: '12px 13px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: '#fca5a5', display: 'flex', alignItems: 'center', gap: 7 }}>
+                <AlertTriangle size={15} /> Permissão de Localização Negada no Celular
+              </div>
+              <div style={{ fontSize: 11.5, color: '#fecaca', lineHeight: 1.4 }}>
+                {gpsErroDetalhe || 'Para aparecer no mapa da Control Tower, libere em Ajustes > Privacidade > Serviços de Localização > Safari (Durante o Uso).'}
+              </div>
+              <button
+                type="button"
+                onClick={handleEnviarGpsAgora}
+                disabled={enviandoGps}
+                className="btn btn--secondary btn--sm"
+                style={{ alignSelf: 'flex-start' }}
+              >
+                <MapPin size={13} /> {enviandoGps ? 'Verificando...' : 'Tentar Ativar GPS Novamente'}
+              </button>
+            </div>
+          ) : (
+            <div
+              style={{
+                background: 'linear-gradient(135deg, rgba(14,165,233,0.18), rgba(37,99,235,0.16))',
+                border: '1.5px solid rgba(56,189,248,0.55)',
+                borderRadius: 13,
+                padding: '12px 14px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 9,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Radio size={17} color="#38bdf8" style={{ flexShrink: 0 }} />
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: '#f8fafc' }}>
+                    Compartilhar Localização em Tempo Real
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#cbd5e1' }}>
+                    {gpsErroDetalhe || 'Toque abaixo e clique em "Permitir" no iPhone para aparecer ao vivo na Control Tower.'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleEnviarGpsAgora}
+                disabled={enviandoGps || !online}
+                style={{
+                  width: '100%',
+                  height: 44,
+                  borderRadius: 11,
+                  border: 'none',
+                  background: 'linear-gradient(135deg, #0ea5e9, #2563eb)',
+                  color: '#ffffff',
+                  fontSize: 13.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  boxShadow: '0 6px 16px rgba(14,165,233,0.3)',
+                }}
+              >
+                <MapPin size={16} />
+                {enviandoGps ? 'Solicitando permissão GPS...' : 'Ativar Localização GPS Agora'}
+              </button>
+            </div>
+          )
+        )}
 
         {/* BANNER INSTALAÇÃO PWA NO IPHONE / ANDROID */}
         <PwaInstallBanner />

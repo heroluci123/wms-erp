@@ -142,7 +142,6 @@ export const roteirizacaoQueries = {
     return await apiRequest(`/api/public/rastreio/${encodeURIComponent(qrToken)}/iniciar`, {
       method: 'POST',
       body: payload,
-      skipAuth: true,
     })
   },
 

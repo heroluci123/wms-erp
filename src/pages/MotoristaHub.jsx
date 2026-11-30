@@ -31,12 +31,15 @@ import {
   listarRotasRecentes,
   obterRotaAtivaLocal,
   resolverUrlRotaOutroAmbiente,
+  salvarRotaAtivaLocal,
 } from '../utils/motoristaPwa'
 
 const STATUS_CFG = {
+  EM_ANDAMENTO: { label: 'EM ANDAMENTO', bg: 'rgba(16,185,129,0.2)', border: '#10b981', color: '#6ee7b7' },
+  AGUARDANDO_MOTORISTA: { label: 'AGUARDANDO INICIAR', bg: 'rgba(245,158,11,0.2)', border: '#f59e0b', color: '#fcd34d' },
   EM_ROTA: { label: 'EM ROTA', bg: 'rgba(168,85,247,0.18)', border: '#a855f7', color: '#d8b4fe' },
-  EM_CARREGAMENTO: { label: 'CARREGANDO', bg: 'rgba(245,158,11,0.18)', border: '#f59e0b', color: '#fcd34d' },
-  PLANEJADO: { label: 'PLANEJADA', bg: 'rgba(56,189,248,0.16)', border: '#38bdf8', color: '#7dd3fc' },
+  EM_CARREGAMENTO: { label: 'NA DOCA (CARREG.)', bg: 'rgba(245,158,11,0.18)', border: '#f59e0b', color: '#fcd34d' },
+  PLANEJADO: { label: 'NA DOCA (PLANEJ.)', bg: 'rgba(56,189,248,0.16)', border: '#38bdf8', color: '#7dd3fc' },
   CONCLUIDO: { label: 'CONCLUÍDA', bg: 'rgba(34,197,94,0.16)', border: '#22c55e', color: '#86efac' },
 }
 
@@ -102,30 +105,37 @@ export function MotoristaHub() {
       const list = res?.data || []
       setRotasApi(list)
 
-      // Se houver uma rota EM_ROTA ativa vinculada ao usuário (ou única rota ativa) e o motorista abriu o app normalmente, retoma direto
-      if (!permanecerNoHub && !autoRedirectFeitoRef.current) {
-        const emRotaList = list.filter((r) => r.status === 'EM_ROTA' && r.qr_token)
-        const nomeOp = String(operador?.nome || '').trim().toLowerCase()
-        const minha =
-          emRotaList.find(
-            (r) =>
-              (r.motorista_id && String(r.motorista_id) === String(operador?.id)) ||
-              (nomeOp && String(r.motorista_nome || '').toLowerCase().includes(nomeOp)),
-          ) || (emRotaList.length === 1 ? emRotaList[0] : null)
-
-        if (minha?.qr_token) {
-          autoRedirectFeitoRef.current = true
-          navigate(`/motorista/${encodeURIComponent(minha.qr_token)}`, { replace: true })
-          return
-        }
-      }
-
       // Se a rota salva no localStorage já concluiu no servidor, limpa para não ficar presa
       const tokenLocal = obterRotaAtivaLocal()
       if (tokenLocal) {
         const match = list.find((r) => r.qr_token === tokenLocal)
         if (match && match.status === 'CONCLUIDO') {
           limparRotaAtivaLocal(tokenLocal)
+        }
+      }
+
+      // Retomada automática pela conta do motorista: prioriza rota iniciada vinculada ao usuário
+      if (!permanecerNoHub && !autoRedirectFeitoRef.current) {
+        const emRotaList = list.filter((r) => r.status === 'EM_ROTA' && r.qr_token)
+        const iniciadasList = emRotaList.filter((r) => r.iniciada_motorista)
+        const nomeOp = String(operador?.nome || '').trim().toLowerCase()
+        const ehMeu = (r) =>
+          (r.motorista_id && String(r.motorista_id) === String(operador?.id)) ||
+          (nomeOp && String(r.motorista_nome || '').toLowerCase().includes(nomeOp))
+
+        const minha =
+          iniciadasList.find((r) => r.motorista_id && String(r.motorista_id) === String(operador?.id)) ||
+          iniciadasList.find(ehMeu) ||
+          emRotaList.find((r) => r.motorista_id && String(r.motorista_id) === String(operador?.id)) ||
+          emRotaList.find(ehMeu) ||
+          (iniciadasList.length === 1 ? iniciadasList[0] : null) ||
+          (emRotaList.length === 1 ? emRotaList[0] : null)
+
+        if (minha?.qr_token) {
+          salvarRotaAtivaLocal(minha.qr_token)
+          autoRedirectFeitoRef.current = true
+          navigate(`/motorista/${encodeURIComponent(minha.qr_token)}`, { replace: true })
+          return
         }
       }
     } catch (err) {
@@ -200,6 +210,7 @@ export function MotoristaHub() {
       return
     }
     setErro('')
+    salvarRotaAtivaLocal(token)
     navigate(`/motorista/${encodeURIComponent(token)}`)
   }
 
@@ -218,6 +229,7 @@ export function MotoristaHub() {
     }
     setErro('')
     setLinkOuToken(rawText)
+    salvarRotaAtivaLocal(token)
     navigate(`/motorista/${encodeURIComponent(token)}`)
   }
 
@@ -275,7 +287,12 @@ export function MotoristaHub() {
               <button
                 type="button"
                 className="btn btn--ghost btn--sm"
-                onClick={() => navigate(window.innerWidth <= 768 ? '/' : '/roteirizacao')}
+                onClick={() => {
+                  try {
+                    sessionStorage.setItem('wmsphere_home_manual', '1')
+                  } catch { /* ignore */ }
+                  navigate(window.innerWidth <= 768 ? '/' : '/roteirizacao')
+                }}
                 title="Voltar ao ERP"
               >
                 <ArrowLeft size={14} /> Início
@@ -462,7 +479,8 @@ export function MotoristaHub() {
                 </div>
               ) : (
                 rotasEmAndamento.map((r) => {
-                  const st = STATUS_CFG[r.status] || STATUS_CFG.PLANEJADO
+                  const stKey = r.fase_rota && STATUS_CFG[r.fase_rota] ? r.fase_rota : r.status
+                  const st = STATUS_CFG[stKey] || STATUS_CFG.PLANEJADO
                   const concluidas = Number(r.entregues || 0) + Number(r.devolvidas || 0)
                   const total = Number(r.total_paradas || 0)
                   const pct = total > 0 ? Math.round((concluidas / total) * 100) : 0
@@ -471,12 +489,16 @@ export function MotoristaHub() {
                       key={r.id || r.qr_token}
                       type="button"
                       disabled={!r.qr_token}
-                      onClick={() => r.qr_token && navigate(`/motorista/${encodeURIComponent(r.qr_token)}`)}
+                      onClick={() => {
+                        if (!r.qr_token) return
+                        salvarRotaAtivaLocal(r.qr_token)
+                        navigate(`/motorista/${encodeURIComponent(r.qr_token)}`)
+                      }}
                       style={{
                         width: '100%',
                         textAlign: 'left',
                         background: '#111c33',
-                        border: `1.5px solid ${r.status === 'EM_ROTA' ? 'rgba(168,85,247,0.55)' : '#1e293b'}`,
+                        border: `1.5px solid ${stKey === 'EM_ANDAMENTO' ? 'rgba(16,185,129,0.65)' : r.status === 'EM_ROTA' ? 'rgba(245,158,11,0.55)' : '#1e293b'}`,
                         borderRadius: 14,
                         padding: 15,
                         color: '#f8fafc',

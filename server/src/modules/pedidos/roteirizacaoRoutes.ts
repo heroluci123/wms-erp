@@ -1581,6 +1581,9 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
           expedidosAgora += 1
         }
 
+        const cfgRot = normalizarConfigRoteirizacao(features as Record<string, unknown>)
+        const iniciarAutomaticoNaDoca = !cfgRot.rastreio_motorista_ativo
+
         await tx
           .update(embarques)
           .set({
@@ -1594,14 +1597,17 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
             numeroNfLote:
               body.numero_nf_lote !== undefined ? String(body.numero_nf_lote || '').trim() : emb.numeroNfLote,
             operadorCarregamentoNome: emb.operadorCarregamentoNome || ctx.operador.nome,
-            iniciadoEm: emb.iniciadoEm || now,
+            // Com App Motorista ativo, iniciadoEm só é gravado quando o motorista confirma início/checklist no celular!
+            ...(iniciarAutomaticoNaDoca ? { iniciadoEm: emb.iniciadoEm || now } : {}),
           })
           .where(eq(embarques.id, embId))
 
-        await tx
-          .update(entregasTracking)
-          .set({ statusEntrega: 'A_CAMINHO', iniciadoEm: now })
-          .where(and(eq(entregasTracking.embarqueId, embId), eq(entregasTracking.statusEntrega, 'PENDENTE')))
+        if (iniciarAutomaticoNaDoca) {
+          await tx
+            .update(entregasTracking)
+            .set({ statusEntrega: 'A_CAMINHO', iniciadoEm: now })
+            .where(and(eq(entregasTracking.embarqueId, embId), eq(entregasTracking.statusEntrega, 'PENDENTE')))
+        }
 
         return { expedidosAgora }
       })
@@ -1803,12 +1809,12 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
           .where(
             and(
               eq(embarques.tenantId, ctx.tenantId),
-              eq(embarques.filialId, ctx.filialId),
               inArray(embarques.status, ['PLANEJADO', 'EM_CARREGAMENTO', 'EM_ROTA', 'CONCLUIDO']),
             ),
           )
           .orderBy(
-            sql`CASE WHEN ${embarques.status} = 'EM_ROTA' THEN 0 WHEN ${embarques.status} = 'EM_CARREGAMENTO' THEN 1 WHEN ${embarques.status} = 'PLANEJADO' THEN 2 ELSE 3 END`,
+            sql`CASE WHEN ${embarques.status} = 'EM_ROTA' AND ${embarques.iniciadoEm} IS NOT NULL THEN 0 WHEN ${embarques.status} = 'EM_ROTA' THEN 1 WHEN ${embarques.status} = 'EM_CARREGAMENTO' THEN 2 WHEN ${embarques.status} = 'PLANEJADO' THEN 3 ELSE 4 END`,
+            sql`CASE WHEN ${embarques.filialId} = ${ctx.filialId} THEN 0 ELSE 1 END`,
             desc(embarques.dataEmbarque),
             desc(embarques.createdAt),
           )
@@ -1850,14 +1856,26 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
         config: normalizarConfigRoteirizacao(features as Record<string, unknown>),
         data: rows.map((r) => {
           const ck = r.checklist_saida_json && typeof r.checklist_saida_json === 'object' ? (r.checklist_saida_json as Record<string, unknown>) : {}
+          const checklistOk = Boolean(ck.concluido_em)
+          const iniciadaMotorista = Boolean(r.iniciado_em || checklistOk)
+          const faseRota =
+            r.status === 'CONCLUIDO'
+              ? 'CONCLUIDA'
+              : r.status === 'EM_ROTA'
+                ? iniciadaMotorista
+                  ? 'EM_ANDAMENTO'
+                  : 'AGUARDANDO_MOTORISTA'
+                : 'NA_DOCA'
           return {
             ...r,
+            fase_rota: faseRota,
+            iniciada_motorista: iniciadaMotorista,
             temperatura_bau: r.temperatura_bau != null ? toNum(r.temperatura_bau, 0) : null,
             peso_total_kg: toNum(r.peso_total_kg, 0),
             ultima_lat: r.ultima_lat != null ? toNum(r.ultima_lat, 0) : null,
             ultima_lng: r.ultima_lng != null ? toNum(r.ultima_lng, 0) : null,
-            checklist_concluido: Boolean(ck.concluido_em),
-            duracao_min: calcDuracaoMin(r.iniciado_em, r.concluido_em),
+            checklist_concluido: checklistOk,
+            duracao_min: iniciadaMotorista ? calcDuracaoMin(r.iniciado_em || (ck.concluido_em as string), r.concluido_em) : null,
             paradas_resumo: paradasPorEmb.get(r.id) || [],
           }
         }),
@@ -1910,7 +1928,7 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
           .leftJoin(tiposVeiculo, eq(tiposVeiculo.id, embarques.tipoVeiculoId))
           .where(and(...conds))
           .orderBy(
-            sql`CASE WHEN ${embarques.status} = 'EM_ROTA' THEN 0 WHEN ${embarques.status} = 'EM_CARREGAMENTO' THEN 1 WHEN ${embarques.status} = 'PLANEJADO' THEN 2 ELSE 3 END`,
+            sql`CASE WHEN ${embarques.status} = 'EM_ROTA' AND ${embarques.iniciadoEm} IS NOT NULL THEN 0 WHEN ${embarques.status} = 'EM_ROTA' THEN 1 WHEN ${embarques.status} = 'EM_CARREGAMENTO' THEN 2 WHEN ${embarques.status} = 'PLANEJADO' THEN 3 ELSE 4 END`,
             asc(embarques.horarioSaida),
             desc(embarques.createdAt),
           ),
@@ -1982,6 +2000,21 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
         const pct = total > 0 ? Math.round(((entregues + recusadas) / total) * 100) : 0
         const ck = e.checklist_saida_json && typeof e.checklist_saida_json === 'object' ? (e.checklist_saida_json as Record<string, unknown>) : {}
         const trilha = Array.isArray(ck.gps_trilha) ? ck.gps_trilha : []
+        const checklistOk = Boolean(ck.concluido_em)
+        const rotaIniciadaReal = Boolean(e.iniciado_em || checklistOk)
+        const faseRota =
+          e.status === 'CONCLUIDO'
+            ? 'CONCLUIDA'
+            : e.status === 'EM_ROTA'
+              ? rotaIniciadaReal
+                ? 'EM_ANDAMENTO'
+                : 'AGUARDANDO_MOTORISTA'
+              : 'NA_DOCA'
+        const proxStop =
+          sList.find((s) => s.status_entrega === 'NO_CLIENTE') ||
+          sList.find((s) => s.status_entrega === 'A_CAMINHO') ||
+          sList.find((s) => s.status_entrega === 'PENDENTE') ||
+          null
         return {
           id: e.id,
           codigo: e.codigo,
@@ -1989,13 +2022,15 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
           data_embarque: e.data_embarque,
           horario_saida: e.horario_saida || '',
           status: e.status,
+          fase_rota: faseRota,
+          iniciada_motorista: rotaIniciadaReal,
           motorista_nome: e.motorista_nome || 'Não definido',
           veiculo_placa: e.veiculo_placa || '',
           rota_nome: e.rota_nome || '',
           tipo_veiculo_nome: e.tipo_veiculo_nome || '',
           qr_token: e.qr_token || '',
           temperatura_bau: e.temperatura_bau != null ? toNum(e.temperatura_bau, 0) : null,
-          checklist_concluido: Boolean(ck.concluido_em),
+          checklist_concluido: checklistOk,
           checklist_concluido_em: (ck.concluido_em as string) || null,
           ultima_lat: e.ultima_lat != null ? toNum(e.ultima_lat, 0) : null,
           ultima_lng: e.ultima_lng != null ? toNum(e.ultima_lng, 0) : null,
@@ -2003,7 +2038,17 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
           gps_trilha: trilha,
           iniciado_em: e.iniciado_em || null,
           concluido_em: e.concluido_em || null,
-          duracao_min: calcDuracaoMin(e.iniciado_em, e.concluido_em),
+          duracao_min: rotaIniciadaReal ? calcDuracaoMin(e.iniciado_em || (ck.concluido_em as string), e.concluido_em) : null,
+          proxima_parada: proxStop
+            ? {
+                ordem_parada: proxStop.ordem_parada,
+                cliente: proxStop.cliente,
+                status_entrega: proxStop.status_entrega,
+                endereco_entrega: [proxStop.endereco, proxStop.numero, proxStop.bairro, proxStop.cidade]
+                  .filter(Boolean)
+                  .join(', '),
+              }
+            : null,
           total_paradas: total,
           entregues,
           recusadas,
@@ -2079,8 +2124,12 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
         kpis: {
           total_rotas: rotasOut.length,
           rotas_em_rota: rotasOut.filter((r) => r.status === 'EM_ROTA').length,
+          rotas_iniciadas: rotasOut.filter((r) => r.fase_rota === 'EM_ANDAMENTO').length,
+          rotas_aguardando_motorista: rotasOut.filter((r) => r.fase_rota === 'AGUARDANDO_MOTORISTA').length,
+          rotas_na_doca: rotasOut.filter((r) => r.fase_rota === 'NA_DOCA').length,
           rotas_concluidas: rotasOut.filter((r) => r.status === 'CONCLUIDO').length,
           rotas_planejadas: rotasOut.filter((r) => ['PLANEJADO', 'EM_CARREGAMENTO'].includes(r.status)).length,
+          motoristas_com_gps: rotasOut.filter((r) => r.ultima_lat != null && r.ultima_lng != null).length,
           total_paradas: totalParadas,
           entregues,
           recusadas,
@@ -2335,10 +2384,24 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
         throw new HttpError(409, 'Este embarque ainda não foi despachado da doca.')
       }
 
+      let motoristaLogadoId: string | null = null
+      const authHeader = String(req.headers.authorization || '').trim()
+      if (authHeader.toLowerCase().startsWith('bearer ')) {
+        try {
+          const decoded = await req.jwtVerify<{ sub?: string; tid?: string }>()
+          if (decoded?.sub && (!decoded.tid || decoded.tid === emb.tenantId)) {
+            motoristaLogadoId = decoded.sub
+          }
+        } catch {
+          /* rota pública: token ausente/expirado não bloqueia */
+        }
+      }
+
       const now = new Date()
       const patch: Partial<typeof embarques.$inferInsert> = {
         motoristaNome: motorista,
         veiculoPlaca: placa,
+        ...(motoristaLogadoId ? { motoristaId: motoristaLogadoId } : {}),
         status: emb.status === 'CONCLUIDO' ? 'CONCLUIDO' : 'EM_ROTA',
         iniciadoEm: emb.iniciadoEm || now,
       }

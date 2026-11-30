@@ -198,7 +198,7 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
     })
     assert.equal(desp.statusCode, 200)
 
-    // 2. Hub do App Motorista (autenticado): GET /api/roteirizacao/minhas-rotas
+    // 2. Hub do App Motorista + Control Tower ANTES do motorista ler QR / iniciar
     const hubRes = await app.inject({
       method: 'GET',
       url: '/api/roteirizacao/minhas-rotas',
@@ -209,8 +209,25 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
     assert.ok(minhaRota, 'Embarque despachado deve aparecer em minhas-rotas')
     assert.equal(minhaRota.qr_token, qrToken)
     assert.equal(minhaRota.status, 'EM_ROTA')
+    assert.equal(minhaRota.fase_rota, 'AGUARDANDO_MOTORISTA')
+    assert.equal(minhaRota.iniciada_motorista, false)
+    assert.equal(minhaRota.iniciado_em, null)
     assert.equal(minhaRota.total_paradas, 2)
     assert.equal(minhaRota.entregues, 0)
+
+    const ctAntes = await app.inject({
+      method: 'GET',
+      url: '/api/roteirizacao/control-tower?data=2026-11-24',
+      headers,
+    })
+    assert.equal(ctAntes.statusCode, 200)
+    const ctAntesBody = ctAntes.json()
+    assert.equal(ctAntesBody.kpis.rotas_iniciadas, 0, 'Antes de o motorista iniciar no app, rotas_iniciadas deve ser 0')
+    assert.equal(ctAntesBody.kpis.rotas_aguardando_motorista, 1, 'Rota despachada deve aparecer como AGUARDANDO_MOTORISTA')
+    const ctAntesRota = ctAntesBody.rotas.find((r: any) => r.id === embId)
+    assert.equal(ctAntesRota.fase_rota, 'AGUARDANDO_MOTORISTA')
+    assert.equal(ctAntesRota.iniciada_motorista, false)
+    assert.equal(ctAntesRota.iniciado_em, null)
 
     // 3. Carregar rota pública no celular do motorista (sem login) e verificar parâmetros padrão da empresa
     const pubGet = await app.inject({
@@ -239,10 +256,11 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
     })
     assert.equal(blockSemChecklist.statusCode, 400, 'Deve bloquear entrega antes do checklist de saída obrigatório')
 
-    // 4. Iniciar rota com Checklist Pré-Viagem + Temperatura + Odômetro + GPS
+    // 4. Iniciar rota com Checklist Pré-Viagem + Temperatura + Odômetro + GPS (com Bearer opcional para vincular motorista_id!)
     const iniRota = await app.inject({
       method: 'POST',
       url: `/api/public/rastreio/${qrToken}/iniciar`,
+      headers,
       payload: {
         motorista_nome: 'Carlos Silva',
         veiculo_placa: 'ABC-1D23',
@@ -260,6 +278,30 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
       },
     })
     assert.equal(iniRota.statusCode, 200)
+
+    const ctDepoisIni = await app.inject({
+      method: 'GET',
+      url: '/api/roteirizacao/control-tower?data=2026-11-24',
+      headers,
+    })
+    assert.equal(ctDepoisIni.statusCode, 200)
+    const ctDepBody = ctDepoisIni.json()
+    assert.equal(ctDepBody.kpis.rotas_iniciadas, 1, 'Após motorista confirmar início/checklist, rotas_iniciadas deve ser 1')
+    assert.equal(ctDepBody.kpis.rotas_aguardando_motorista, 0)
+    const ctDepRota = ctDepBody.rotas.find((r: any) => r.id === embId)
+    assert.equal(ctDepRota.fase_rota, 'EM_ANDAMENTO')
+    assert.equal(ctDepRota.iniciada_motorista, true)
+    assert.ok(ctDepRota.iniciado_em)
+    assert.ok(ctDepRota.proxima_parada?.cliente)
+
+    const hubDepoisIni = await app.inject({
+      method: 'GET',
+      url: '/api/roteirizacao/minhas-rotas',
+      headers,
+    })
+    const minhaDepois = hubDepoisIni.json().data.find((r: any) => r.id === embId)
+    assert.equal(minhaDepois.iniciada_motorista, true)
+    assert.ok(minhaDepois.motorista_id, 'Rota iniciada autenticado deve vincular motorista_id ao usuário')
 
     // 5. Check-in GPS em rota + validação de coordenada inválida
     const gpsBad = await app.inject({

@@ -14,9 +14,11 @@ import {
   LogOut,
   MapPin,
   MessageSquare,
+  Navigation,
   Package,
   PackageOpen,
   PieChart,
+  PlayCircle,
   Printer,
   RotateCcw,
   Scale,
@@ -35,8 +37,15 @@ import {
 import { useAppStore } from '../store/appStore'
 import { isApiEnabled } from '../lib/apiClient'
 import { operadoresQueries } from '../queries/operadores'
+import { roteirizacaoQueries } from '../queries/roteirizacao'
 import { isCliente, isMaster, temPermissao, temAlgumaPermissao } from '../utils/permissoes'
 import { normalizarTexto } from '../utils/modulosCatalogo'
+import {
+  limparRotaAtivaLocal,
+  listarRotasRecentes,
+  obterRotaAtivaLocal,
+  salvarRotaAtivaLocal,
+} from '../utils/motoristaPwa'
 
 const SECOES_META = [
   { id: 'OPERACAO', label: 'Operação WMS' },
@@ -60,12 +69,108 @@ export function ColetorHome() {
 
   const [busca, setBusca] = useState('')
   const [categoriaAtiva, setCategoriaAtiva] = useState('TODOS')
+  const [rotaAtivaBanner, setRotaAtivaBanner] = useState(null)
 
   useEffect(() => {
     if (isCliente(operador)) {
       navigate('/portal-cliente', { replace: true })
     }
   }, [operador, navigate])
+
+  // Retomada automática da rota ativa do motorista ao reabrir o app fechado no celular (iPhone/Android PWA)
+  useEffect(() => {
+    if (!operador || isCliente(operador)) return undefined
+    let cancelado = false
+    const manualHome = (() => {
+      try {
+        return sessionStorage.getItem('wmsphere_home_manual') === '1'
+      } catch {
+        return false
+      }
+    })()
+    const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 900
+
+    const checarRotaAtiva = async () => {
+      const tokenLocal = obterRotaAtivaLocal()
+      const localRec = tokenLocal ? listarRotasRecentes().find((r) => r.qr_token === tokenLocal) : null
+
+      if (tokenLocal && localRec?.status === 'CONCLUIDO') {
+        limparRotaAtivaLocal(tokenLocal)
+      } else if (tokenLocal) {
+        setRotaAtivaBanner(
+          localRec || {
+            qr_token: tokenLocal,
+            codigo: 'ROTA ATIVA',
+            titulo: 'Retomar entregas em andamento',
+          },
+        )
+      }
+
+      if (!isApiEnabled() || !sessionToken) {
+        if (tokenLocal && localRec?.status !== 'CONCLUIDO' && !manualHome && isMobileViewport) {
+          navigate(`/motorista/${encodeURIComponent(tokenLocal)}`, { replace: true })
+        }
+        return
+      }
+
+      try {
+        const res = await roteirizacaoQueries.listarMinhasRotas()
+        if (cancelado) return
+        const list = res?.data || []
+
+        if (tokenLocal) {
+          const match = list.find((r) => r.qr_token === tokenLocal)
+          if (match) {
+            if (match.status === 'CONCLUIDO') {
+              limparRotaAtivaLocal(tokenLocal)
+              setRotaAtivaBanner(null)
+            } else {
+              setRotaAtivaBanner(match)
+              if (!manualHome && isMobileViewport) {
+                navigate(`/motorista/${encodeURIComponent(match.qr_token)}`, { replace: true })
+                return
+              }
+            }
+          } else if (!manualHome && isMobileViewport && localRec?.status !== 'CONCLUIDO') {
+            navigate(`/motorista/${encodeURIComponent(tokenLocal)}`, { replace: true })
+            return
+          }
+        }
+
+        const emRota = list.filter((r) => r.status === 'EM_ROTA' && r.qr_token)
+        const nomeOp = String(operador?.nome || '').trim().toLowerCase()
+        const minhaIniciada =
+          emRota.find((r) => r.iniciada_motorista && r.motorista_id && String(r.motorista_id) === String(operador?.id)) ||
+          emRota.find(
+            (r) =>
+              r.iniciada_motorista &&
+              nomeOp &&
+              String(r.motorista_nome || '').toLowerCase().includes(nomeOp),
+          )
+        const ehPerfilMotorista = String(operador?.perfil || '').toUpperCase().includes('MOTORISTA')
+        const candidata =
+          minhaIniciada ||
+          (ehPerfilMotorista ? emRota[0] || null : null)
+
+        if (candidata?.qr_token) {
+          setRotaAtivaBanner(candidata)
+          if (!manualHome && isMobileViewport) {
+            salvarRotaAtivaLocal(candidata.qr_token)
+            navigate(`/motorista/${encodeURIComponent(candidata.qr_token)}`, { replace: true })
+          }
+        }
+      } catch {
+        if (tokenLocal && localRec?.status !== 'CONCLUIDO' && !manualHome && isMobileViewport) {
+          navigate(`/motorista/${encodeURIComponent(tokenLocal)}`, { replace: true })
+        }
+      }
+    }
+
+    checarRotaAtiva()
+    return () => {
+      cancelado = true
+    }
+  }, [operador, sessionToken, navigate])
 
   const filialAtivaObj =
     (filiaisDisponiveis || []).find((f) => String(f.id) === String(filialAtivaId)) ||
@@ -503,6 +608,50 @@ export function ColetorHome() {
           )}
         </div>
       </section>
+
+      {/* Banner de Rota Ativa em Andamento (Retomada 1 toque pelo celular) */}
+      {rotaAtivaBanner?.qr_token && (
+        <button
+          type="button"
+          onClick={() => {
+            try {
+              sessionStorage.removeItem('wmsphere_home_manual')
+            } catch { /* ignore */ }
+            salvarRotaAtivaLocal(rotaAtivaBanner.qr_token)
+            navigate(`/motorista/${encodeURIComponent(rotaAtivaBanner.qr_token)}`)
+          }}
+          style={{
+            width: '100%',
+            textAlign: 'left',
+            background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(6, 182, 212, 0.18))',
+            border: '1.5px solid #10b981',
+            borderRadius: 14,
+            padding: '13px 15px',
+            color: '#f8fafc',
+            cursor: 'pointer',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            boxShadow: '0 8px 22px rgba(16, 185, 129, 0.2)',
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 11, fontWeight: 900, color: '#34d399', letterSpacing: '0.04em', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <PlayCircle size={14} /> ROTA ATIVA EM ANDAMENTO — RETOMAR
+            </div>
+            <div style={{ fontSize: 15, fontWeight: 800, marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {rotaAtivaBanner.codigo || 'ROTA'} {rotaAtivaBanner.titulo ? `• ${rotaAtivaBanner.titulo}` : ''}
+            </div>
+            {rotaAtivaBanner.total_paradas > 0 && (
+              <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
+                {Number(rotaAtivaBanner.entregues || 0) + Number(rotaAtivaBanner.devolvidas || 0)}/{Number(rotaAtivaBanner.total_paradas || 0)} entregas concluídas
+              </div>
+            )}
+          </div>
+          <Navigation size={22} color="#34d399" style={{ flexShrink: 0 }} />
+        </button>
+      )}
 
       {/* Pílulas de Categoria */}
       {secoesDisponiveis.length > 1 && (
