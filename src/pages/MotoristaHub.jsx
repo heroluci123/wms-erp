@@ -72,6 +72,7 @@ export function MotoristaHub() {
   const [loading, setLoading] = useState(false)
   const [erro, setErro] = useState('')
   const [cameraAberta, setCameraAberta] = useState(false)
+  const [mostrarLeitorQrManual, setMostrarLeitorQrManual] = useState(false)
   const [histExpandido, setHistExpandido] = useState(null)
   const autoRedirectFeitoRef = useRef(false)
 
@@ -183,9 +184,22 @@ export function MotoristaHub() {
     if (tokenLocal) {
       const found = rotasEmAndamento.find((r) => r.qr_token === tokenLocal)
       if (found) return found
+      const concluida = rotasHistorico.find((r) => r.qr_token === tokenLocal)
+      if (!concluida) {
+        return {
+          qr_token: tokenLocal,
+          codigo: 'ROTA ATIVA',
+          titulo: 'Continuar entregas em andamento',
+          status: 'EM_ROTA',
+        }
+      }
     }
-    return rotasEmAndamento.find((r) => r.status === 'EM_ROTA' && r.qr_token) || null
-  }, [rotasEmAndamento])
+    return (
+      rotasEmAndamento.find((r) => r.status === 'EM_ROTA' && r.iniciada_motorista && r.qr_token) ||
+      rotasEmAndamento.find((r) => r.status === 'EM_ROTA' && r.qr_token) ||
+      null
+    )
+  }, [rotasEmAndamento, rotasHistorico])
 
   const resumoHistorico = useMemo(() => {
     const totalRotas = rotasHistorico.length
@@ -392,64 +406,99 @@ export function MotoristaHub() {
         {/* ABA 1: EM ANDAMENTO + LEITOR QR */}
         {aba === 'ATIVAS' && (
           <>
-            <form
-              onSubmit={handleAbrirPorToken}
-              style={{
-                background: '#111c33',
-                border: '1px solid #1e293b',
-                borderRadius: 14,
-                padding: 16,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 10,
-              }}
-            >
-              <div style={{ fontSize: 13, fontWeight: 800, color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: 7 }}>
-                <QrCode size={16} color="#38bdf8" /> Abrir Rota por QR Code ou Link
-              </div>
+            {rotaAtivaDestaque && !mostrarLeitorQrManual ? (
               <button
                 type="button"
-                onClick={() => {
-                  setErro('')
-                  setCameraAberta(true)
-                }}
+                onClick={() => setMostrarLeitorQrManual(true)}
                 style={{
                   width: '100%',
-                  height: 48,
+                  height: 42,
                   borderRadius: 12,
-                  border: 'none',
-                  background: 'linear-gradient(135deg, #2563eb, #06b6d4)',
-                  color: '#ffffff',
-                  fontWeight: 800,
-                  fontSize: 14,
+                  border: '1px dashed #334155',
+                  background: '#111c33',
+                  color: '#94a3b8',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 8,
-                  cursor: 'pointer',
-                  boxShadow: '0 6px 18px rgba(37, 99, 235, 0.35)',
+                  gap: 7,
                 }}
               >
-                <Camera size={18} /> Ler QR Code com a Câmera
+                <QrCode size={15} color="#38bdf8" /> Ler QR Code ou Link de Outra Rota
               </button>
-              <div style={{ fontSize: 12, color: '#94a3b8' }}>
-                Ou cole abaixo o link enviado no WhatsApp / código do roteiro:
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  type="text"
-                  className="form-input"
-                  style={{ flex: 1, height: 44, fontSize: 13 }}
-                  placeholder="Cole o link da rota ou código QR..."
-                  value={linkOuToken}
-                  onChange={(e) => setLinkOuToken(e.target.value)}
-                />
-                <button type="submit" className="btn btn--primary" style={{ height: 44, padding: '0 16px' }}>
-                  <Navigation size={15} /> Abrir
+            ) : (
+              <form
+                onSubmit={handleAbrirPorToken}
+                style={{
+                  background: '#111c33',
+                  border: '1px solid #1e293b',
+                  borderRadius: 14,
+                  padding: 16,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <QrCode size={16} color="#38bdf8" /> Abrir Rota por QR Code ou Link
+                  </div>
+                  {rotaAtivaDestaque && (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => setMostrarLeitorQrManual(false)}
+                    >
+                      Ocultar
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErro('')
+                    setCameraAberta(true)
+                  }}
+                  style={{
+                    width: '100%',
+                    height: 48,
+                    borderRadius: 12,
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #2563eb, #06b6d4)',
+                    color: '#ffffff',
+                    fontWeight: 800,
+                    fontSize: 14,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    cursor: 'pointer',
+                    boxShadow: '0 6px 18px rgba(37, 99, 235, 0.35)',
+                  }}
+                >
+                  <Camera size={18} /> Ler QR Code com a Câmera
                 </button>
-              </div>
-              {erro && <div style={{ fontSize: 12, color: '#fca5a5' }}>{erro}</div>}
-            </form>
+                <div style={{ fontSize: 12, color: '#94a3b8' }}>
+                  Ou cole abaixo o link enviado no WhatsApp / código do roteiro:
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    type="text"
+                    className="form-input"
+                    style={{ flex: 1, height: 44, fontSize: 13 }}
+                    placeholder="Cole o link da rota ou código QR..."
+                    value={linkOuToken}
+                    onChange={(e) => setLinkOuToken(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn--primary" style={{ height: 44, padding: '0 16px' }}>
+                    <Navigation size={15} /> Abrir
+                  </button>
+                </div>
+                {erro && <div style={{ fontSize: 12, color: '#fca5a5' }}>{erro}</div>}
+              </form>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 4px' }}>

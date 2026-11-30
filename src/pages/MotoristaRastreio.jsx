@@ -212,6 +212,12 @@ export function MotoristaRastreio() {
           codigo: r.codigo,
           titulo: r.titulo || r.rota_nome,
           status: r.status,
+          fase_rota:
+            r.status === 'CONCLUIDO'
+              ? 'CONCLUIDA'
+              : r.iniciado_em || ck.concluido_em
+                ? 'EM_ANDAMENTO'
+                : 'AGUARDANDO_MOTORISTA',
           data_embarque: r.data_embarque,
           veiculo_placa: r.veiculo_placa,
           motorista_nome: r.motorista_nome,

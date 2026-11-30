@@ -8,12 +8,15 @@ import {
   KeyRound,
   Lock,
   LogIn,
+  Navigation,
   ShieldCheck,
+  Truck,
   User,
 } from 'lucide-react'
 import { operadoresQueries } from '../queries/operadores'
 import { useAppStore } from '../store/appStore'
 import { isCliente } from '../utils/permissoes'
+import { listarRotasRecentes, obterRotaAtivaLocal } from '../utils/motoristaPwa'
 
 export function Login() {
   const navigate = useNavigate()
@@ -33,6 +36,13 @@ export function Login() {
   const [mostrarNovaSenha, setMostrarNovaSenha] = useState(false)
   const [salvandoSenha, setSalvandoSenha] = useState(false)
   const [erroTroca, setErroTroca] = useState('')
+  const [rotaMotoristaAtiva] = useState(() => {
+    const token = obterRotaAtivaLocal()
+    if (!token) return null
+    const rec = listarRotasRecentes().find((r) => r.qr_token === token)
+    if (rec && rec.status === 'CONCLUIDO') return null
+    return { qr_token: token, codigo: rec?.codigo || 'ROTA ATIVA', titulo: rec?.titulo || 'Retomar entregas em andamento' }
+  })
 
   useEffect(() => {
     if (operador && operador.deve_trocar_senha === 1) {
@@ -217,6 +227,41 @@ export function Login() {
               : 'Tricarnes Alimentos • Autenticação Individual de Acesso'}
           </p>
         </div>
+
+        {!trocaObrigatoria && rotaMotoristaAtiva && (
+          <button
+            type="button"
+            onClick={() => navigate(`/motorista/${encodeURIComponent(rotaMotoristaAtiva.qr_token)}`, { replace: true })}
+            style={{
+              width: '100%',
+              marginBottom: 18,
+              padding: '13px 14px',
+              borderRadius: 12,
+              background: 'linear-gradient(135deg, rgba(16,185,129,0.22), rgba(6,182,212,0.18))',
+              border: '1.5px solid #10b981',
+              color: '#f8fafc',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              textAlign: 'left',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              <Truck size={20} color="#34d399" style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 11, fontWeight: 900, color: '#34d399' }}>
+                  ROTA ATIVA NO APARELHO — CONTINUAR
+                </div>
+                <div style={{ fontSize: 13.5, fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {rotaMotoristaAtiva.codigo} • {rotaMotoristaAtiva.titulo}
+                </div>
+              </div>
+            </div>
+            <Navigation size={18} color="#34d399" style={{ flexShrink: 0 }} />
+          </button>
+        )}
 
         {!trocaObrigatoria ? (
           <form onSubmit={handleLogin} noValidate>

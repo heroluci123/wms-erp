@@ -227,6 +227,7 @@ export function registrarRotaRecente(info) {
         codigo: info.codigo || 'ROTA',
         titulo: info.titulo || '',
         status: info.status || 'EM_ROTA',
+        fase_rota: info.fase_rota || null,
         data_embarque: info.data_embarque || '',
         veiculo_placa: info.veiculo_placa || '',
         motorista_nome: info.motorista_nome || '',

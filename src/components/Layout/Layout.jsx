@@ -10,6 +10,7 @@ import { cadastrosQueries } from '../../queries/cadastros'
 import { operadoresQueries } from '../../queries/operadores'
 import { isCliente, isMaster, temPermissao } from '../../utils/permissoes'
 import { obterModulosVisiveis, filtrarModulosDinamico } from '../../utils/modulosCatalogo'
+import { limparRotaAtivaLocal, listarRotasRecentes, obterRotaAtivaLocal } from '../../utils/motoristaPwa'
 
 const ICON_MAP = {
   Package,
@@ -1276,9 +1277,23 @@ export function Layout() {
 
   useEffect(() => {
     if (!operador || !sessionToken || Number(operador.deve_trocar_senha) === 1) {
+      // Se o motorista fechou o app no meio de uma rota ativa e reabriu pelo ícone do celular (/),
+      // retoma direto a rota dele sem jogar para a tela de login!
+      if (!operador && location.pathname === '/' && window.innerWidth <= 900) {
+        const tokenAtivo = obterRotaAtivaLocal()
+        if (tokenAtivo) {
+          const rec = listarRotasRecentes().find((r) => r.qr_token === tokenAtivo)
+          if (rec && rec.status === 'CONCLUIDO') {
+            limparRotaAtivaLocal(tokenAtivo)
+          } else {
+            navigate(`/motorista/${encodeURIComponent(tokenAtivo)}`, { replace: true })
+            return
+          }
+        }
+      }
       navigate('/login')
     }
-  }, [operador, sessionToken, navigate])
+  }, [operador, sessionToken, location.pathname, navigate])
 
   useEffect(() => {
     if (!operador || !sessionToken || Number(operador.deve_trocar_senha) === 1) return
