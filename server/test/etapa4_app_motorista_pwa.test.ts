@@ -212,7 +212,7 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
     assert.equal(minhaRota.total_paradas, 2)
     assert.equal(minhaRota.entregues, 0)
 
-    // 3. Carregar rota pública no celular do motorista (sem login)
+    // 3. Carregar rota pública no celular do motorista (sem login) e verificar parâmetros padrão da empresa
     const pubGet = await app.inject({
       method: 'GET',
       url: `/api/public/rastreio/${qrToken}`,
@@ -220,9 +220,24 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
     assert.equal(pubGet.statusCode, 200)
     const pubData = pubGet.json()
     assert.equal(pubData.paradas.length, 2)
+    assert.equal(pubData.config.motorista_foto_canhoto, 'OBRIGATORIO')
+    assert.equal(pubData.config.motorista_assinatura_dedo, 'DESATIVADO')
+    assert.equal(pubData.config.motorista_foto_recusa_obrigatoria, true)
+    assert.equal(pubData.config.motorista_checklist_saida_obrigatorio, true)
+    assert.equal(pubData.config.motorista_rastreio_gps_tempo_real, true)
     assert.ok(pubData.paradas[0].itens_pedido.length >= 1, 'Parada deve trazer lista de itens do pedido')
     const rastreioTokenPed1 = pubData.paradas.find((p: any) => p.pedido_id === ped1Id)?.rastreio_token as string
     assert.ok(rastreioTokenPed1, 'Pedido deve possuir rastreio_token público')
+
+    // 3B. Tentar entregar ANTES de preencher o Checklist de Saída obrigatório -> bloqueia com 400!
+    const blockSemChecklist = await app.inject({
+      method: 'POST',
+      url: `/api/public/rastreio/${qrToken}/paradas/${ped1Id}`,
+      payload: {
+        status_entrega: 'NO_CLIENTE',
+      },
+    })
+    assert.equal(blockSemChecklist.statusCode, 400, 'Deve bloquear entrega antes do checklist de saída obrigatório')
 
     // 4. Iniciar rota com Checklist Pré-Viagem + Temperatura + Odômetro + GPS
     const iniRota = await app.inject({
@@ -286,6 +301,18 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
     })
     assert.equal(chegouRes.statusCode, 200)
 
+    // 7B. Tentar entregar SEM foto do canhoto quando obrigatório -> bloqueia com 400!
+    const semFotoCanhoto = await app.inject({
+      method: 'POST',
+      url: `/api/public/rastreio/${qrToken}/paradas/${ped1Id}`,
+      payload: {
+        status_entrega: 'ENTREGUE',
+        recebedor_nome: 'João da Câmara',
+        pagamento_confirmado: true,
+      },
+    })
+    assert.equal(semFotoCanhoto.statusCode, 400, 'Foto do canhoto obrigatória deve bloquear entrega sem foto')
+
     // 8. Entrega completa com POD (Assinatura PNG + Foto Canhoto JPEG + Temp + PIX + Devolução Parcial + GPS)
     const entregaPodRes = await app.inject({
       method: 'POST',
@@ -316,7 +343,18 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
     })
     assert.equal(entregaPodRes.statusCode, 200, `Entrega POD falhou: ${entregaPodRes.body}`)
 
-    // 9. Parada 2: Recusa total com foto da ocorrência -> cria pendência LOGISTICA e auto-conclui embarque
+    // 9A. Recusa SEM foto quando foto_recusa_obrigatoria está ativo -> bloqueia com 400!
+    const recusaSemFoto = await app.inject({
+      method: 'POST',
+      url: `/api/public/rastreio/${qrToken}/paradas/${ped2Id}`,
+      payload: {
+        status_entrega: 'DEVOLVIDA',
+        motivo_recusa: 'Local Fechado / Sem Recebedor',
+      },
+    })
+    assert.equal(recusaSemFoto.statusCode, 400, 'Foto obrigatória na recusa deve bloquear recusa sem foto')
+
+    // 9B. Parada 2: Recusa total com foto da ocorrência -> cria pendência LOGISTICA e auto-conclui embarque
     const recusaRes = await app.inject({
       method: 'POST',
       url: `/api/public/rastreio/${qrToken}/paradas/${ped2Id}`,
@@ -330,6 +368,8 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
       },
     })
     assert.equal(recusaRes.statusCode, 200)
+    assert.equal(recusaRes.json().rota_concluida, true, 'Última parada deve sinalizar rota_concluida=true')
+    assert.ok(recusaRes.json().concluido_em, 'Deve retornar timestamp concluido_em')
 
     // 10. Conferir Backoffice (GET /api/roteirizacao/embarques/:id)
     const detRes = await app.inject({
@@ -400,6 +440,43 @@ test('Etapa 4: App Motorista PWA (Hub Minhas Rotas, Checklist Pré-Viagem, GPS, 
       pendList.some((p) => p.tipo_pendencia === 'RECUSA_ENTREGA' && p.referencia_id === ped2Id),
       'Deve gerar alerta RECUSA_ENTREGA para LOGISTICA',
     )
+
+    // 13. Control Tower do dia (GET /api/roteirizacao/control-tower) — KPIs, GPS trilha e paradas unificadas
+    const ctRes = await app.inject({
+      method: 'GET',
+      url: '/api/roteirizacao/control-tower?data=2026-11-24',
+      headers,
+    })
+    assert.equal(ctRes.statusCode, 200, `Control Tower falhou: ${ctRes.body}`)
+    const ctBody = ctRes.json()
+    assert.equal(ctBody.kpis.total_rotas, 1)
+    assert.equal(ctBody.kpis.rotas_concluidas, 1)
+    assert.equal(ctBody.kpis.entregues, 1)
+    assert.equal(ctBody.kpis.recusadas, 1)
+    assert.equal(ctBody.kpis.pct_conclusao, 100)
+    assert.equal(ctBody.paradas.length, 2)
+    assert.ok(ctBody.rotas[0].gps_trilha.length >= 2, 'Trilha GPS deve acumular pontos de deslocamento')
+    assert.ok(ctBody.rotas[0].iniciado_em && ctBody.rotas[0].concluido_em)
+
+    // 14. Personalização de parâmetros por empresa via PATCH /api/configuracoes/modulos
+    const cfgPatch = await app.inject({
+      method: 'PATCH',
+      url: '/api/configuracoes/modulos',
+      headers,
+      payload: {
+        motorista_foto_canhoto: 'OPCIONAL',
+        motorista_assinatura_dedo: 'OBRIGATORIO',
+        motorista_foto_recusa_obrigatoria: false,
+        motorista_checklist_saida_obrigatorio: false,
+      },
+    })
+    assert.equal(cfgPatch.statusCode, 200)
+    const pubAfterCfg = await app.inject({ method: 'GET', url: `/api/public/rastreio/${qrToken}` })
+    assert.equal(pubAfterCfg.statusCode, 200)
+    assert.equal(pubAfterCfg.json().config.motorista_foto_canhoto, 'OPCIONAL')
+    assert.equal(pubAfterCfg.json().config.motorista_assinatura_dedo, 'OBRIGATORIO')
+    assert.equal(pubAfterCfg.json().config.motorista_foto_recusa_obrigatoria, false)
+    assert.equal(pubAfterCfg.json().config.motorista_checklist_saida_obrigatorio, false)
   } finally {
     await app.close()
     await conn.close()

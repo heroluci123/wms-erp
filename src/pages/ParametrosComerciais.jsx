@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import { Settings2, CreditCard, Landmark, FileSpreadsheet, Layers, Shield, Plus, Trash2, Calculator, Tag, Thermometer, CheckCircle2 } from 'lucide-react'
+import { Settings2, CreditCard, Landmark, FileSpreadsheet, Layers, Shield, Plus, Trash2, Calculator, Tag, Thermometer, CheckCircle2, Truck } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { isApiEnabled } from '../lib/apiClient'
 import { cadastrosQueries } from '../queries/cadastros'
@@ -62,6 +62,12 @@ export function ParametrosComerciais() {
     desconto_max_vendedor_pct: 5,
     dias_tolerancia_inadimplencia: 3,
     bloquear_venda_abaixo_custo: true,
+    rastreio_motorista_ativo: true,
+    motorista_foto_canhoto: 'OBRIGATORIO',
+    motorista_assinatura_dedo: 'DESATIVADO',
+    motorista_foto_recusa_obrigatoria: true,
+    motorista_checklist_saida_obrigatorio: true,
+    motorista_rastreio_gps_tempo_real: true,
   })
   const [salvandoRecCfg, setSalvandoRecCfg] = useState(false)
 
@@ -90,6 +96,12 @@ export function ParametrosComerciais() {
           dias_tolerancia_inadimplencia:
             modCfg.dias_tolerancia_inadimplencia != null ? Number(modCfg.dias_tolerancia_inadimplencia) : 3,
           bloquear_venda_abaixo_custo: modCfg.bloquear_venda_abaixo_custo !== false,
+          rastreio_motorista_ativo: modCfg.rastreio_motorista_ativo !== false,
+          motorista_foto_canhoto: modCfg.motorista_foto_canhoto || 'OBRIGATORIO',
+          motorista_assinatura_dedo: modCfg.motorista_assinatura_dedo || 'DESATIVADO',
+          motorista_foto_recusa_obrigatoria: modCfg.motorista_foto_recusa_obrigatoria !== false,
+          motorista_checklist_saida_obrigatorio: modCfg.motorista_checklist_saida_obrigatorio !== false,
+          motorista_rastreio_gps_tempo_real: modCfg.motorista_rastreio_gps_tempo_real !== false,
         })
       }
     } catch (err) {
@@ -164,6 +176,7 @@ export function ParametrosComerciais() {
           { id: 'matriz', label: 'Matriz Tributária (Contador)', icon: Shield },
           { id: 'comercial', label: 'Trava Comercial & Margem', icon: Calculator },
           { id: 'recebimento', label: 'Doca, Temperatura & Trava Fiscal', icon: Thermometer },
+          { id: 'motorista', label: 'Logística & App Motorista', icon: Truck },
         ].map((t) => {
           const Icon = t.icon
           return (
@@ -901,6 +914,109 @@ export function ParametrosComerciais() {
                 <div className="flex justify-end">
                   <button type="submit" className="btn btn--primary" disabled={!isApiEnabled() || salvandoRecCfg}>
                     <CheckCircle2 size={16} /> {salvandoRecCfg ? 'Salvando...' : 'Salvar Parâmetros Operacionais'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {aba === 'motorista' && (
+            <div className="card" style={{ maxWidth: 700 }}>
+              <h3 className="text-base font-bold mb-8 flex items-center gap-8">
+                <Truck size={18} className="text-cyan" /> Regras da Logística &amp; App Motorista (por Empresa)
+              </h3>
+              <p className="text-xs text-muted mb-16">
+                Personalize o que será exigido do motorista no aplicativo durante as entregas (foto do canhoto, assinatura de dedo, foto na recusa, checklist de saída e GPS em tempo real na Control Tower).
+              </p>
+              <form
+                className="flex flex-col gap-16"
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  setSalvandoRecCfg(true)
+                  try {
+                    await comprasQueries.salvarConfigModulos({
+                      rastreio_motorista_ativo: recCfg.rastreio_motorista_ativo,
+                      motorista_foto_canhoto: recCfg.motorista_foto_canhoto,
+                      motorista_assinatura_dedo: recCfg.motorista_assinatura_dedo,
+                      motorista_foto_recusa_obrigatoria: recCfg.motorista_foto_recusa_obrigatoria,
+                      motorista_checklist_saida_obrigatorio: recCfg.motorista_checklist_saida_obrigatorio,
+                      motorista_rastreio_gps_tempo_real: recCfg.motorista_rastreio_gps_tempo_real,
+                    })
+                    toastSuccess('Parâmetros Salvos', 'Regras do App Motorista e Control Tower atualizadas para esta empresa!')
+                  } catch (err) {
+                    toastError('Erro', err.message)
+                  } finally {
+                    setSalvandoRecCfg(false)
+                  }
+                }}
+              >
+                <label className="flex items-center gap-8 text-sm font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={recCfg.rastreio_motorista_ativo !== false}
+                    onChange={(e) => setRecCfg((p) => ({ ...p, rastreio_motorista_ativo: e.target.checked }))}
+                  />
+                  Habilitar App Motorista (QR Code) e Rastreio Público do Cliente
+                </label>
+
+                <div className="form-grid form-grid--2">
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Foto do Canhoto na Entrega</label>
+                    <select
+                      className="form-input"
+                      value={recCfg.motorista_foto_canhoto || 'OBRIGATORIO'}
+                      onChange={(e) => setRecCfg((p) => ({ ...p, motorista_foto_canhoto: e.target.value }))}
+                    >
+                      <option value="OBRIGATORIO">Obrigatório</option>
+                      <option value="OPCIONAL">Opcional</option>
+                      <option value="DESATIVADO">Desativado (Ocultar do App)</option>
+                    </select>
+                  </div>
+
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Assinatura de Dedo na Tela</label>
+                    <select
+                      className="form-input"
+                      value={recCfg.motorista_assinatura_dedo || 'DESATIVADO'}
+                      onChange={(e) => setRecCfg((p) => ({ ...p, motorista_assinatura_dedo: e.target.value }))}
+                    >
+                      <option value="DESATIVADO">Desativado (Ocultar do App)</option>
+                      <option value="OPCIONAL">Opcional</option>
+                      <option value="OBRIGATORIO">Obrigatório</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-8 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={recCfg.motorista_foto_recusa_obrigatoria !== false}
+                    onChange={(e) => setRecCfg((p) => ({ ...p, motorista_foto_recusa_obrigatoria: e.target.checked }))}
+                  />
+                  Exigir foto comprobatória obrigatória em toda Recusa (avaria, validade, divergência ou local fechado)
+                </label>
+
+                <label className="flex items-center gap-8 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={recCfg.motorista_checklist_saida_obrigatorio !== false}
+                    onChange={(e) => setRecCfg((p) => ({ ...p, motorista_checklist_saida_obrigatorio: e.target.checked }))}
+                  />
+                  Exigir preenchimento do Checklist de Saída antes de liberar as entregas da rota
+                </label>
+
+                <label className="flex items-center gap-8 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={recCfg.motorista_rastreio_gps_tempo_real !== false}
+                    onChange={(e) => setRecCfg((p) => ({ ...p, motorista_rastreio_gps_tempo_real: e.target.checked }))}
+                  />
+                  Compartilhar GPS em tempo real a cada 30s no mapa da Control Tower
+                </label>
+
+                <div className="flex justify-end">
+                  <button type="submit" className="btn btn--primary" disabled={!isApiEnabled() || salvandoRecCfg}>
+                    <CheckCircle2 size={16} /> {salvandoRecCfg ? 'Salvando...' : 'Salvar Parâmetros do App Motorista'}
                   </button>
                 </div>
               </form>

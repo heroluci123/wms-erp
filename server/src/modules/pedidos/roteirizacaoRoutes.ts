@@ -47,6 +47,34 @@ function fmtDataBr(iso?: string | null) {
   return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : s
 }
 
+type ModoComprovante = 'DESATIVADO' | 'OPCIONAL' | 'OBRIGATORIO'
+
+function normModoComprovante(val: unknown, fallback: ModoComprovante): ModoComprovante {
+  const s = String(val ?? '').trim().toUpperCase()
+  return s === 'DESATIVADO' || s === 'OPCIONAL' || s === 'OBRIGATORIO' ? s : fallback
+}
+
+function normalizarConfigRoteirizacao(features: Record<string, unknown>) {
+  return {
+    rastreio_motorista_ativo: features.rastreio_motorista_ativo !== false,
+    impressao_romaneio_padrao:
+      String(features.impressao_romaneio_padrao || 'OPCAO_B') === 'OPCAO_A' ? 'OPCAO_A' : 'OPCAO_B',
+    motorista_foto_canhoto: normModoComprovante(features.motorista_foto_canhoto, 'OBRIGATORIO'),
+    motorista_assinatura_dedo: normModoComprovante(features.motorista_assinatura_dedo, 'DESATIVADO'),
+    motorista_foto_recusa_obrigatoria: features.motorista_foto_recusa_obrigatoria !== false,
+    motorista_checklist_saida_obrigatorio: features.motorista_checklist_saida_obrigatorio !== false,
+    motorista_rastreio_gps_tempo_real: features.motorista_rastreio_gps_tempo_real !== false,
+  }
+}
+
+function calcDuracaoMin(inicio?: Date | string | null, fim?: Date | string | null): number | null {
+  if (!inicio) return null
+  const t0 = new Date(inicio).getTime()
+  const t1 = fim ? new Date(fim).getTime() : Date.now()
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 < t0) return 0
+  return Math.round((t1 - t0) / 60000)
+}
+
 function calcPesoBrutoCaixa(pesoLiq: unknown, pesoBruto: unknown, taraKg: unknown): number {
   const pb = toNum(pesoBruto, 0)
   if (pb > 0) return pb
@@ -252,11 +280,7 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
       if (rows.length === 0) {
         return {
           success: true,
-          config: {
-            rastreio_motorista_ativo: features.rastreio_motorista_ativo !== false,
-            impressao_romaneio_padrao:
-              String(features.impressao_romaneio_padrao || 'OPCAO_B') === 'OPCAO_A' ? 'OPCAO_A' : 'OPCAO_B',
-          },
+          config: normalizarConfigRoteirizacao(features as Record<string, unknown>),
           data: [],
         }
       }
@@ -361,11 +385,7 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
 
       return {
         success: true,
-        config: {
-          rastreio_motorista_ativo: features.rastreio_motorista_ativo !== false,
-          impressao_romaneio_padrao:
-            String(features.impressao_romaneio_padrao || 'OPCAO_B') === 'OPCAO_A' ? 'OPCAO_A' : 'OPCAO_B',
-        },
+        config: normalizarConfigRoteirizacao(features as Record<string, unknown>),
         data: rows.map((r) => {
           const st = getStat(r.id)
           const cap = toNum(r.capacidade_kg, 0)
@@ -913,11 +933,7 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
 
       return {
         success: true,
-        config: {
-          rastreio_motorista_ativo: features.rastreio_motorista_ativo !== false,
-          impressao_romaneio_padrao:
-            String(features.impressao_romaneio_padrao || 'OPCAO_B') === 'OPCAO_A' ? 'OPCAO_A' : 'OPCAO_B',
-        },
+        config: normalizarConfigRoteirizacao(features as Record<string, unknown>),
         data: {
           ...emb,
           capacidade_kg: capNominal > 0 ? Number(capNominal.toFixed(2)) : null,
@@ -1753,47 +1769,329 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
     { preHandler: requirePermission(PERM_ROT_VIEW, { write: false, bloquearCliente: true }) },
     async (req) => {
       const ctx = req.authCtx!
-      const rows = await conn.db
-        .select({
-          id: embarques.id,
-          codigo: embarques.codigo,
-          titulo: embarques.titulo,
-          data_embarque: embarques.dataEmbarque,
-          horario_saida: embarques.horarioSaida,
-          status: embarques.status,
-          motorista_nome: embarques.motoristaNome,
-          veiculo_placa: embarques.veiculoPlaca,
-          qr_token: embarques.qrToken,
-          rota_nome: rotas.nome,
-          tipo_veiculo_nome: tiposVeiculo.nome,
-          temperatura_bau: embarques.temperaturaBau,
-          total_paradas: sql<number>`COALESCE((SELECT COUNT(*)::int FROM entregas_tracking et WHERE et.embarque_id = ${embarques.id}), 0)`,
-          entregues: sql<number>`COALESCE((SELECT COUNT(*)::int FROM entregas_tracking et WHERE et.embarque_id = ${embarques.id} AND et.status_entrega = 'ENTREGUE'), 0)`,
-          devolvidas: sql<number>`COALESCE((SELECT COUNT(*)::int FROM entregas_tracking et WHERE et.embarque_id = ${embarques.id} AND et.status_entrega = 'DEVOLVIDA'), 0)`,
-        })
-        .from(embarques)
-        .leftJoin(rotas, eq(rotas.id, embarques.rotaId))
-        .leftJoin(tiposVeiculo, eq(tiposVeiculo.id, embarques.tipoVeiculoId))
-        .where(
-          and(
-            eq(embarques.tenantId, ctx.tenantId),
-            eq(embarques.filialId, ctx.filialId),
-            inArray(embarques.status, ['PLANEJADO', 'EM_CARREGAMENTO', 'EM_ROTA', 'CONCLUIDO']),
-          ),
-        )
-        .orderBy(
-          sql`CASE WHEN ${embarques.status} = 'EM_ROTA' THEN 0 WHEN ${embarques.status} = 'EM_CARREGAMENTO' THEN 1 WHEN ${embarques.status} = 'PLANEJADO' THEN 2 ELSE 3 END`,
-          desc(embarques.dataEmbarque),
-          desc(embarques.createdAt),
-        )
-        .limit(40)
+      const [rows, features] = await Promise.all([
+        conn.db
+          .select({
+            id: embarques.id,
+            codigo: embarques.codigo,
+            titulo: embarques.titulo,
+            data_embarque: embarques.dataEmbarque,
+            horario_saida: embarques.horarioSaida,
+            status: embarques.status,
+            motorista_id: embarques.motoristaId,
+            motorista_nome: embarques.motoristaNome,
+            veiculo_placa: embarques.veiculoPlaca,
+            qr_token: embarques.qrToken,
+            rota_nome: rotas.nome,
+            tipo_veiculo_nome: tiposVeiculo.nome,
+            temperatura_bau: embarques.temperaturaBau,
+            checklist_saida_json: embarques.checklistSaidaJson,
+            ultima_lat: embarques.ultimaLat,
+            ultima_lng: embarques.ultimaLng,
+            ultima_localizacao_em: embarques.ultimaLocalizacaoEm,
+            iniciado_em: embarques.iniciadoEm,
+            concluido_em: embarques.concluidoEm,
+            total_paradas: sql<number>`COALESCE((SELECT COUNT(*)::int FROM entregas_tracking et WHERE et.embarque_id = ${embarques.id}), 0)`,
+            entregues: sql<number>`COALESCE((SELECT COUNT(*)::int FROM entregas_tracking et WHERE et.embarque_id = ${embarques.id} AND et.status_entrega = 'ENTREGUE'), 0)`,
+            devolvidas: sql<number>`COALESCE((SELECT COUNT(*)::int FROM entregas_tracking et WHERE et.embarque_id = ${embarques.id} AND et.status_entrega = 'DEVOLVIDA'), 0)`,
+            total_caixas: sql<number>`COALESCE((SELECT COUNT(*)::int FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE r.embarque_id = ${embarques.id}), 0)`,
+            peso_total_kg: sql<string>`COALESCE((SELECT ROUND(SUM(ri.peso_kg), 2) FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE r.embarque_id = ${embarques.id}), 0)`,
+          })
+          .from(embarques)
+          .leftJoin(rotas, eq(rotas.id, embarques.rotaId))
+          .leftJoin(tiposVeiculo, eq(tiposVeiculo.id, embarques.tipoVeiculoId))
+          .where(
+            and(
+              eq(embarques.tenantId, ctx.tenantId),
+              eq(embarques.filialId, ctx.filialId),
+              inArray(embarques.status, ['PLANEJADO', 'EM_CARREGAMENTO', 'EM_ROTA', 'CONCLUIDO']),
+            ),
+          )
+          .orderBy(
+            sql`CASE WHEN ${embarques.status} = 'EM_ROTA' THEN 0 WHEN ${embarques.status} = 'EM_CARREGAMENTO' THEN 1 WHEN ${embarques.status} = 'PLANEJADO' THEN 2 ELSE 3 END`,
+            desc(embarques.dataEmbarque),
+            desc(embarques.createdAt),
+          )
+          .limit(60),
+        lerTenantFeatures(conn.db, ctx.tenantId),
+      ])
+
+      const embIds = rows.map((r) => r.id)
+      const paradasRows =
+        embIds.length > 0
+          ? await conn.db
+              .select({
+                embarque_id: entregasTracking.embarqueId,
+                pedido_id: entregasTracking.pedidoId,
+                ordem_parada: entregasTracking.ordemParada,
+                status_entrega: entregasTracking.statusEntrega,
+                cliente: pedidos.cliente,
+                pedido_codigo: pedidos.codigo,
+                recebedor_nome: entregasTracking.recebedorNome,
+                motivo_recusa: entregasTracking.motivoRecusa,
+                chegou_em: entregasTracking.chegouEm,
+                concluido_at: entregasTracking.concluidoAt,
+              })
+              .from(entregasTracking)
+              .innerJoin(pedidos, eq(pedidos.id, entregasTracking.pedidoId))
+              .where(inArray(entregasTracking.embarqueId, embIds))
+              .orderBy(asc(entregasTracking.ordemParada))
+          : []
+
+      const paradasPorEmb = new Map<string, Array<Record<string, unknown>>>()
+      for (const p of paradasRows) {
+        const arr = paradasPorEmb.get(p.embarque_id) || []
+        arr.push(p)
+        paradasPorEmb.set(p.embarque_id, arr)
+      }
 
       return {
         success: true,
-        data: rows.map((r) => ({
-          ...r,
-          temperatura_bau: r.temperatura_bau != null ? toNum(r.temperatura_bau, 0) : null,
-        })),
+        config: normalizarConfigRoteirizacao(features as Record<string, unknown>),
+        data: rows.map((r) => {
+          const ck = r.checklist_saida_json && typeof r.checklist_saida_json === 'object' ? (r.checklist_saida_json as Record<string, unknown>) : {}
+          return {
+            ...r,
+            temperatura_bau: r.temperatura_bau != null ? toNum(r.temperatura_bau, 0) : null,
+            peso_total_kg: toNum(r.peso_total_kg, 0),
+            ultima_lat: r.ultima_lat != null ? toNum(r.ultima_lat, 0) : null,
+            ultima_lng: r.ultima_lng != null ? toNum(r.ultima_lng, 0) : null,
+            checklist_concluido: Boolean(ck.concluido_em),
+            duracao_min: calcDuracaoMin(r.iniciado_em, r.concluido_em),
+            paradas_resumo: paradasPorEmb.get(r.id) || [],
+          }
+        }),
+      }
+    },
+  )
+
+  // ── CONTROL TOWER: PAINEL UNIFICADO EM TEMPO REAL DE TODAS AS ENTREGAS DO DIA ─────────────────────
+  app.get(
+    '/api/roteirizacao/control-tower',
+    { preHandler: requirePermission(PERM_ROT_VIEW, { write: false, bloquearCliente: true }) },
+    async (req) => {
+      const ctx = req.authCtx!
+      const q = (req.query || {}) as { data?: string; incluir_em_rota_anteriores?: string }
+      const dataAlvo = normalizarDataIso(q.data) || hojeIsoLocal()
+      const incluirEmRotaAnt = q.incluir_em_rota_anteriores !== 'false'
+
+      const conds = [
+        eq(embarques.tenantId, ctx.tenantId),
+        eq(embarques.filialId, ctx.filialId),
+        incluirEmRotaAnt
+          ? sql`(${embarques.dataEmbarque} = ${dataAlvo} OR ${embarques.status} = 'EM_ROTA')`
+          : eq(embarques.dataEmbarque, dataAlvo),
+      ]
+
+      const [embRows, features] = await Promise.all([
+        conn.db
+          .select({
+            id: embarques.id,
+            codigo: embarques.codigo,
+            titulo: embarques.titulo,
+            data_embarque: embarques.dataEmbarque,
+            horario_saida: embarques.horarioSaida,
+            status: embarques.status,
+            motorista_nome: embarques.motoristaNome,
+            veiculo_placa: embarques.veiculoPlaca,
+            qr_token: embarques.qrToken,
+            temperatura_bau: embarques.temperaturaBau,
+            rota_nome: rotas.nome,
+            tipo_veiculo_nome: tiposVeiculo.nome,
+            checklist_saida_json: embarques.checklistSaidaJson,
+            ultima_lat: embarques.ultimaLat,
+            ultima_lng: embarques.ultimaLng,
+            ultima_localizacao_em: embarques.ultimaLocalizacaoEm,
+            iniciado_em: embarques.iniciadoEm,
+            concluido_em: embarques.concluidoEm,
+          })
+          .from(embarques)
+          .leftJoin(rotas, eq(rotas.id, embarques.rotaId))
+          .leftJoin(tiposVeiculo, eq(tiposVeiculo.id, embarques.tipoVeiculoId))
+          .where(and(...conds))
+          .orderBy(
+            sql`CASE WHEN ${embarques.status} = 'EM_ROTA' THEN 0 WHEN ${embarques.status} = 'EM_CARREGAMENTO' THEN 1 WHEN ${embarques.status} = 'PLANEJADO' THEN 2 ELSE 3 END`,
+            asc(embarques.horarioSaida),
+            desc(embarques.createdAt),
+          ),
+        lerTenantFeatures(conn.db, ctx.tenantId),
+      ])
+
+      const embIds = embRows.map((e) => e.id)
+      const stopsRows =
+        embIds.length > 0
+          ? await conn.db
+              .select({
+                embarque_id: entregasTracking.embarqueId,
+                pedido_id: entregasTracking.pedidoId,
+                ordem_parada: entregasTracking.ordemParada,
+                status_entrega: entregasTracking.statusEntrega,
+                pagamento_confirmado: entregasTracking.pagamentoConfirmado,
+                forma_pagamento_recebida: entregasTracking.formaPagamentoRecebida,
+                valor_pago: entregasTracking.valorPago,
+                recebedor_nome: entregasTracking.recebedorNome,
+                recebedor_documento: entregasTracking.recebedorDocumento,
+                temperatura_entrega: entregasTracking.temperaturaEntrega,
+                canhoto_foto_url: entregasTracking.canhotoFotoUrl,
+                assinatura_url: entregasTracking.assinaturaUrl,
+                motivo_recusa: entregasTracking.motivoRecusa,
+                itens_recusados_json: entregasTracking.itensRecusadosJson,
+                entrega_lat: entregasTracking.entregaLat,
+                entrega_lng: entregasTracking.entregaLng,
+                observacao_motorista: entregasTracking.observacaoMotorista,
+                iniciado_em: entregasTracking.iniciadoEm,
+                chegou_em: entregasTracking.chegouEm,
+                concluido_at: entregasTracking.concluidoAt,
+                pedido_codigo: pedidos.codigo,
+                numero_nf: pedidos.numeroNf,
+                cliente: pedidos.cliente,
+                pagamento_na_entrega: pedidos.pagamentoNaEntrega,
+                valor_total: pedidos.valorTotal,
+                rastreio_token: pedidos.rastreioToken,
+                endereco: clientes.endereco,
+                numero: clientes.numero,
+                bairro: clientes.bairro,
+                cidade: clientes.cidade,
+                uf: clientes.uf,
+                telefone: clientes.telefone,
+                total_kg: sql<string>`COALESCE((SELECT ROUND(SUM(ri.peso_kg), 2) FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE r.pedido_id = ${pedidos.id}), (SELECT ROUND(SUM(pi.qtd_kg_solicitada), 2) FROM pedidos_itens pi WHERE pi.pedido_id = ${pedidos.id}), 0)`,
+                total_caixas: sql<number>`COALESCE((SELECT COUNT(*)::int FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE r.pedido_id = ${pedidos.id}), 0)`,
+              })
+              .from(entregasTracking)
+              .innerJoin(pedidos, eq(pedidos.id, entregasTracking.pedidoId))
+              .leftJoin(clientes, eq(clientes.id, pedidos.clienteId))
+              .where(inArray(entregasTracking.embarqueId, embIds))
+              .orderBy(asc(entregasTracking.ordemParada))
+          : []
+
+      const embMap = new Map(embRows.map((e) => [e.id, e]))
+      const stopsByEmb = new Map<string, typeof stopsRows>()
+      for (const s of stopsRows) {
+        const list = stopsByEmb.get(s.embarque_id) || []
+        list.push(s)
+        stopsByEmb.set(s.embarque_id, list)
+      }
+
+      const rotasOut = embRows.map((e) => {
+        const sList = stopsByEmb.get(e.id) || []
+        const entregues = sList.filter((s) => s.status_entrega === 'ENTREGUE').length
+        const recusadas = sList.filter((s) => s.status_entrega === 'DEVOLVIDA').length
+        const noCliente = sList.filter((s) => s.status_entrega === 'NO_CLIENTE').length
+        const aCaminho = sList.filter((s) => s.status_entrega === 'A_CAMINHO').length
+        const total = sList.length
+        const pct = total > 0 ? Math.round(((entregues + recusadas) / total) * 100) : 0
+        const ck = e.checklist_saida_json && typeof e.checklist_saida_json === 'object' ? (e.checklist_saida_json as Record<string, unknown>) : {}
+        const trilha = Array.isArray(ck.gps_trilha) ? ck.gps_trilha : []
+        return {
+          id: e.id,
+          codigo: e.codigo,
+          titulo: e.titulo,
+          data_embarque: e.data_embarque,
+          horario_saida: e.horario_saida || '',
+          status: e.status,
+          motorista_nome: e.motorista_nome || 'Não definido',
+          veiculo_placa: e.veiculo_placa || '',
+          rota_nome: e.rota_nome || '',
+          tipo_veiculo_nome: e.tipo_veiculo_nome || '',
+          qr_token: e.qr_token || '',
+          temperatura_bau: e.temperatura_bau != null ? toNum(e.temperatura_bau, 0) : null,
+          checklist_concluido: Boolean(ck.concluido_em),
+          checklist_concluido_em: (ck.concluido_em as string) || null,
+          ultima_lat: e.ultima_lat != null ? toNum(e.ultima_lat, 0) : null,
+          ultima_lng: e.ultima_lng != null ? toNum(e.ultima_lng, 0) : null,
+          ultima_localizacao_em: e.ultima_localizacao_em || null,
+          gps_trilha: trilha,
+          iniciado_em: e.iniciado_em || null,
+          concluido_em: e.concluido_em || null,
+          duracao_min: calcDuracaoMin(e.iniciado_em, e.concluido_em),
+          total_paradas: total,
+          entregues,
+          recusadas,
+          no_cliente: noCliente,
+          a_caminho: aCaminho,
+          pendentes: Math.max(0, total - entregues - recusadas),
+          pct,
+          peso_total_kg: Number(sList.reduce((acc, s) => acc + toNum(s.total_kg, 0), 0).toFixed(2)),
+          total_caixas: sList.reduce((acc, s) => acc + Number(s.total_caixas || 0), 0),
+        }
+      })
+
+      const paradasOut = stopsRows.map((s) => {
+        const e = embMap.get(s.embarque_id)
+        return {
+          embarque_id: s.embarque_id,
+          embarque_codigo: e?.codigo || '',
+          embarque_status: e?.status || '',
+          motorista_nome: e?.motorista_nome || 'Não definido',
+          veiculo_placa: e?.veiculo_placa || '',
+          pedido_id: s.pedido_id,
+          pedido_codigo: s.pedido_codigo,
+          numero_nf: s.numero_nf || '',
+          ordem_parada: s.ordem_parada,
+          cliente: s.cliente,
+          endereco_entrega: [s.endereco, s.numero, s.bairro, s.cidade, s.uf].filter(Boolean).join(', ') || '-',
+          telefone: s.telefone || '',
+          status_entrega: s.status_entrega,
+          pagamento_na_entrega: Number(s.pagamento_na_entrega || 0) === 1,
+          pagamento_confirmado: Number(s.pagamento_confirmado || 0) === 1,
+          forma_pagamento_recebida: s.forma_pagamento_recebida || '',
+          valor_pago: s.valor_pago != null ? toNum(s.valor_pago, 0) : null,
+          valor_total: toNum(s.valor_total, 0),
+          recebedor_nome: s.recebedor_nome || '',
+          recebedor_documento: s.recebedor_documento || '',
+          temperatura_entrega: s.temperatura_entrega != null ? toNum(s.temperatura_entrega, 0) : null,
+          canhoto_foto_url: s.canhoto_foto_url || null,
+          assinatura_url: s.assinatura_url || null,
+          motivo_recusa: s.motivo_recusa || '',
+          itens_recusados: Array.isArray(s.itens_recusados_json) ? s.itens_recusados_json : [],
+          entrega_lat: s.entrega_lat != null ? toNum(s.entrega_lat, 0) : null,
+          entrega_lng: s.entrega_lng != null ? toNum(s.entrega_lng, 0) : null,
+          observacao_motorista: s.observacao_motorista || '',
+          iniciado_em: s.iniciado_em || e?.iniciado_em || null,
+          chegou_em: s.chegou_em || null,
+          concluido_at: s.concluido_at || null,
+          duracao_parada_min: calcDuracaoMin(s.iniciado_em || e?.iniciado_em, s.concluido_at),
+          rastreio_token: s.rastreio_token || '',
+          total_kg: toNum(s.total_kg, 0),
+          total_caixas: Number(s.total_caixas || 0),
+        }
+      })
+
+      const duracoesConcluidas = rotasOut
+        .filter((r) => r.status === 'CONCLUIDO' && r.duracao_min != null)
+        .map((r) => r.duracao_min as number)
+      const tempoMedioMin =
+        duracoesConcluidas.length > 0
+          ? Math.round(duracoesConcluidas.reduce((a, b) => a + b, 0) / duracoesConcluidas.length)
+          : null
+
+      const totalParadas = paradasOut.length
+      const entregues = paradasOut.filter((p) => p.status_entrega === 'ENTREGUE').length
+      const recusadas = paradasOut.filter((p) => p.status_entrega === 'DEVOLVIDA').length
+      const noCliente = paradasOut.filter((p) => p.status_entrega === 'NO_CLIENTE').length
+      const aCaminho = paradasOut.filter((p) => p.status_entrega === 'A_CAMINHO').length
+      const pendentes = paradasOut.filter((p) => p.status_entrega === 'PENDENTE').length
+
+      return {
+        success: true,
+        data: dataAlvo,
+        config: normalizarConfigRoteirizacao(features as Record<string, unknown>),
+        kpis: {
+          total_rotas: rotasOut.length,
+          rotas_em_rota: rotasOut.filter((r) => r.status === 'EM_ROTA').length,
+          rotas_concluidas: rotasOut.filter((r) => r.status === 'CONCLUIDO').length,
+          rotas_planejadas: rotasOut.filter((r) => ['PLANEJADO', 'EM_CARREGAMENTO'].includes(r.status)).length,
+          total_paradas: totalParadas,
+          entregues,
+          recusadas,
+          no_cliente: noCliente,
+          a_caminho: aCaminho,
+          pendentes,
+          pct_conclusao: totalParadas > 0 ? Math.round(((entregues + recusadas) / totalParadas) * 100) : 0,
+          tempo_medio_min: tempoMedioMin,
+        },
+        rotas: rotasOut,
+        paradas: paradasOut,
       }
     },
   )
@@ -1801,10 +2099,30 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
   // ── ROTAS PÚBLICAS DE RASTREIO (APP MOTORISTA PWA & RASTREIO DO CLIENTE — SEM LOGIN) ────────────────
   async function assertRastreioHabilitado(dbOrTx: Pick<DbConnection['db'], 'select'>, tenantId: string) {
     const [t] = await dbOrTx.select({ featuresJson: tenants.featuresJson }).from(tenants).where(eq(tenants.id, tenantId)).limit(1)
-    const features = (t?.featuresJson as Record<string, boolean>) || {}
+    const features = (t?.featuresJson as Record<string, unknown>) || {}
     if (features.rastreio_motorista_ativo === false) {
       throw new HttpError(403, 'O módulo de rastreio mobile por QR Code está desativado nas configurações.')
     }
+    return normalizarConfigRoteirizacao(features)
+  }
+
+  function appendGpsTrilha(
+    existingJson: unknown,
+    lat: number,
+    lng: number,
+    tsIso: string,
+  ): Record<string, unknown> {
+    const base = existingJson && typeof existingJson === 'object' ? { ...(existingJson as Record<string, unknown>) } : {}
+    const atual = Array.isArray(base.gps_trilha)
+      ? (base.gps_trilha as Array<{ lat: number; lng: number; ts: string }>)
+      : []
+    const last = atual[atual.length - 1]
+    const distOk =
+      !last ||
+      Math.abs(Number(last.lat) - lat) > 0.00015 ||
+      Math.abs(Number(last.lng) - lng) > 0.00015
+    const nextTrilha = distOk ? [...atual, { lat, lng, ts: tsIso }].slice(-60) : atual
+    return { ...base, gps_trilha: nextTrilha }
   }
 
   app.get('/api/public/rastreio/:qrToken', async (req) => {
@@ -1841,7 +2159,7 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
       .limit(1)
 
     if (!emb) throw new HttpError(404, 'Rota de entrega não encontrada para este QR Code.')
-    await assertRastreioHabilitado(conn.db, emb.tenant_id)
+    const configMotorista = await assertRastreioHabilitado(conn.db, emb.tenant_id)
 
     const stops = await conn.db
       .select({
@@ -1914,8 +2232,14 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
       itensPorPedido.set(it.pedido_id, arr)
     }
 
+    const ckObj =
+      emb.checklist_saida_json && typeof emb.checklist_saida_json === 'object'
+        ? (emb.checklist_saida_json as Record<string, unknown>)
+        : {}
+
     return {
       success: true,
+      config: configMotorista,
       rota: {
         codigo: emb.codigo,
         titulo: emb.titulo,
@@ -1928,13 +2252,14 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
         rota_nome: emb.rota_nome,
         transportadora_nome: emb.transportadora_nome,
         tipo_veiculo_nome: emb.tipo_veiculo_nome || '',
-        checklist_saida:
-          emb.checklist_saida_json && typeof emb.checklist_saida_json === 'object' ? emb.checklist_saida_json : {},
+        checklist_saida: ckObj,
+        gps_trilha: Array.isArray(ckObj.gps_trilha) ? ckObj.gps_trilha : [],
         ultima_lat: emb.ultima_lat != null ? toNum(emb.ultima_lat, 0) : null,
         ultima_lng: emb.ultima_lng != null ? toNum(emb.ultima_lng, 0) : null,
         ultima_localizacao_em: emb.ultima_localizacao_em || null,
         iniciado_em: emb.iniciado_em,
         concluido_em: emb.concluido_em,
+        duracao_min: calcDuracaoMin(emb.iniciado_em, emb.concluido_em),
       },
       paradas: stops.map((s) => ({
         pedido_id: s.pedido_id,
@@ -2019,7 +2344,13 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
       }
       if (body.checklist_saida && typeof body.checklist_saida === 'object') {
         const ck = body.checklist_saida
-        patch.checklistSaidaJson = {
+        const prevTrilha =
+          emb.checklistSaidaJson &&
+          typeof emb.checklistSaidaJson === 'object' &&
+          Array.isArray((emb.checklistSaidaJson as Record<string, unknown>).gps_trilha)
+            ? (emb.checklistSaidaJson as Record<string, unknown>).gps_trilha
+            : []
+        let ckJson: Record<string, unknown> = {
           bau_limpo: Boolean(ck.bau_limpo),
           temperatura_ok: Boolean(ck.temperatura_ok),
           temperatura_saida_c: tempChecklist != null ? Number(tempChecklist) : null,
@@ -2031,10 +2362,22 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
               : null,
           observacao_checklist: String(ck.observacao_checklist || '').trim(),
           concluido_em: now.toISOString(),
+          gps_trilha: prevTrilha,
         }
+        if (latStr && lngStr) {
+          ckJson = appendGpsTrilha(ckJson, Number(latStr), Number(lngStr), now.toISOString())
+        }
+        patch.checklistSaidaJson = ckJson
         if (tempChecklist != null && emb.temperaturaBau == null) {
           patch.temperaturaBau = tempChecklist
         }
+      } else if (latStr && lngStr) {
+        patch.checklistSaidaJson = appendGpsTrilha(
+          emb.checklistSaidaJson,
+          Number(latStr),
+          Number(lngStr),
+          now.toISOString(),
+        )
       }
       if (latStr && lngStr) {
         patch.ultimaLat = latStr
@@ -2065,9 +2408,15 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
     await assertRastreioHabilitado(conn.db, emb.tenantId)
 
     const now = new Date()
+    const nextJson = appendGpsTrilha(emb.checklistSaidaJson, Number(latStr), Number(lngStr), now.toISOString())
     await conn.db
       .update(embarques)
-      .set({ ultimaLat: latStr, ultimaLng: lngStr, ultimaLocalizacaoEm: now })
+      .set({
+        ultimaLat: latStr,
+        ultimaLng: lngStr,
+        ultimaLocalizacaoEm: now,
+        checklistSaidaJson: nextJson,
+      })
       .where(eq(embarques.id, emb.id))
 
     return { success: true, lat: Number(latStr), lng: Number(lngStr), atualizado_em: now.toISOString() }
@@ -2125,12 +2474,45 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
         ? Math.max(0, Number(String(body.valor_pago).replace(',', '.')) || 0)
         : undefined
 
+    let rotaConcluida = false
+    let concluidoEmIso: string | null = null
+    let duracaoMin: number | null = null
+
     await conn.db.transaction(async (tx) => {
       const [emb] = await tx.select().from(embarques).where(eq(embarques.qrToken, qrToken)).limit(1)
       if (!emb) throw new HttpError(404, 'Rota não encontrada.')
-      await assertRastreioHabilitado(tx, emb.tenantId)
+      const cfg = await assertRastreioHabilitado(tx, emb.tenantId)
       if (!['EM_ROTA', 'CONCLUIDO'].includes(emb.status)) {
         throw new HttpError(409, 'Este embarque ainda não foi despachado da doca.')
+      }
+
+      const ckObj =
+        emb.checklistSaidaJson && typeof emb.checklistSaidaJson === 'object'
+          ? (emb.checklistSaidaJson as Record<string, unknown>)
+          : {}
+      const checklistConcluido = Boolean(ckObj.concluido_em)
+
+      if (cfg.motorista_checklist_saida_obrigatorio && !checklistConcluido) {
+        throw new HttpError(
+          400,
+          'Preencha e confirme o Checklist de Saída para iniciar a rota antes de registrar entregas.',
+        )
+      }
+
+      if (nextStatus === 'ENTREGUE') {
+        if (cfg.motorista_foto_canhoto === 'OBRIGATORIO' && !fotoUrl) {
+          throw new HttpError(400, 'A foto do canhoto é obrigatória para confirmar esta entrega.')
+        }
+        if (cfg.motorista_assinatura_dedo === 'OBRIGATORIO' && !assinaturaUrl) {
+          throw new HttpError(400, 'A assinatura digital do recebedor é obrigatória para confirmar esta entrega.')
+        }
+      }
+
+      if (nextStatus === 'DEVOLVIDA' && cfg.motorista_foto_recusa_obrigatoria && !fotoUrl) {
+        throw new HttpError(
+          400,
+          'É obrigatório tirar uma foto comprobatória da ocorrência (avaria, validade, divergência ou local fechado) para registrar a recusa.',
+        )
       }
 
       const [ped] = await tx
@@ -2185,11 +2567,20 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
         .set(trackPatch)
         .where(and(eq(entregasTracking.embarqueId, emb.id), eq(entregasTracking.pedidoId, pedidoId)))
 
+      const embPatch: Partial<typeof embarques.$inferInsert> = {}
+      if (!emb.iniciadoEm) {
+        embPatch.iniciadoEm = now
+      }
       if (latStr && lngStr) {
-        await tx
-          .update(embarques)
-          .set({ ultimaLat: latStr, ultimaLng: lngStr, ultimaLocalizacaoEm: now })
-          .where(eq(embarques.id, emb.id))
+        embPatch.ultimaLat = latStr
+        embPatch.ultimaLng = lngStr
+        embPatch.ultimaLocalizacaoEm = now
+        embPatch.checklistSaidaJson = appendGpsTrilha(
+          emb.checklistSaidaJson,
+          Number(latStr),
+          Number(lngStr),
+          now.toISOString(),
+        )
       }
 
       if (body.pagamento_confirmado) {
@@ -2227,11 +2618,24 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
         .where(eq(entregasTracking.embarqueId, emb.id))
 
       if (allStops.length > 0 && allStops.every((s) => ['ENTREGUE', 'DEVOLVIDA'].includes(s.statusEntrega))) {
-        await tx.update(embarques).set({ status: 'CONCLUIDO', concluidoEm: now }).where(eq(embarques.id, emb.id))
+        embPatch.status = 'CONCLUIDO'
+        embPatch.concluidoEm = now
+        rotaConcluida = true
+        concluidoEmIso = now.toISOString()
+        duracaoMin = calcDuracaoMin(emb.iniciadoEm || now, now)
+      }
+
+      if (Object.keys(embPatch).length > 0) {
+        await tx.update(embarques).set(embPatch).where(eq(embarques.id, emb.id))
       }
     })
 
-    return { success: true }
+    return {
+      success: true,
+      rota_concluida: rotaConcluida,
+      concluido_em: concluidoEmIso,
+      duracao_min: duracaoMin,
+    }
   })
 
   app.get('/api/public/pedido/:rastreioToken', async (req) => {

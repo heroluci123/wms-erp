@@ -346,10 +346,17 @@ test('Fase 2 Parte 3: Roteirizacao, Reordenacao, Bipagem Unica Operador, Despach
     assert.equal(qrGet.statusCode, 200)
     assert.equal(qrGet.json().paradas.length, 2)
 
+    const TINY_JPEG =
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=='
+
     const qrIni = await app.inject({
       method: 'POST',
       url: `/api/public/rastreio/${qrToken}/iniciar`,
-      payload: { motorista_nome: 'Carlos Motorista', veiculo_placa: 'ABC-9X99' },
+      payload: {
+        motorista_nome: 'Carlos Motorista',
+        veiculo_placa: 'ABC-9X99',
+        checklist_saida: { bau_limpo: true, temperatura_ok: true, documentos_nf_ok: true, carga_lacrada: true },
+      },
     })
     assert.equal(qrIni.statusCode, 200)
 
@@ -357,7 +364,7 @@ test('Fase 2 Parte 3: Roteirizacao, Reordenacao, Bipagem Unica Operador, Despach
     const pgBloq = await app.inject({
       method: 'POST',
       url: `/api/public/rastreio/${qrToken}/paradas/${ped2Id}`,
-      payload: { status_entrega: 'ENTREGUE', pagamento_confirmado: false },
+      payload: { status_entrega: 'ENTREGUE', pagamento_confirmado: false, canhoto_foto_url: TINY_JPEG },
     })
     assert.equal(pgBloq.statusCode, 400)
 
@@ -365,14 +372,19 @@ test('Fase 2 Parte 3: Roteirizacao, Reordenacao, Bipagem Unica Operador, Despach
     const ent1 = await app.inject({
       method: 'POST',
       url: `/api/public/rastreio/${qrToken}/paradas/${ped2Id}`,
-      payload: { status_entrega: 'ENTREGUE', pagamento_confirmado: true, observacao_motorista: 'Recebido PIX' },
+      payload: {
+        status_entrega: 'ENTREGUE',
+        pagamento_confirmado: true,
+        canhoto_foto_url: TINY_JPEG,
+        observacao_motorista: 'Recebido PIX',
+      },
     })
     assert.equal(ent1.statusCode, 200)
 
     const ent2 = await app.inject({
       method: 'POST',
       url: `/api/public/rastreio/${qrToken}/paradas/${ped1Id}`,
-      payload: { status_entrega: 'ENTREGUE' },
+      payload: { status_entrega: 'ENTREGUE', canhoto_foto_url: TINY_JPEG },
     })
     assert.equal(ent2.statusCode, 200)
 

@@ -9,7 +9,50 @@
 
 const KEY_OFFLINE_QUEUE = 'wmsphere_motorista_offline_queue_v1'
 const KEY_RECENT_ROUTES = 'wmsphere_motorista_rotas_recentes_v1'
+const KEY_ACTIVE_ROUTE = 'wmsphere_motorista_rota_ativa_v1'
 const KEY_CACHE_PREFIX = 'wmsphere_motorista_cache_'
+
+export function formatarDuracaoMin(min) {
+  if (min === null || min === undefined || !Number.isFinite(Number(min))) return '—'
+  const total = Math.max(0, Math.round(Number(min)))
+  if (total < 60) return `${total} min`
+  const h = Math.floor(total / 60)
+  const m = total % 60
+  return m > 0 ? `${h}h ${String(m).padStart(2, '0')}min` : `${h}h`
+}
+
+export function salvarRotaAtivaLocal(qrToken) {
+  try {
+    if (!qrToken) return
+    localStorage.setItem(KEY_ACTIVE_ROUTE, JSON.stringify({ qr_token: qrToken, updatedAt: Date.now() }))
+  } catch {
+    /* ignore */
+  }
+}
+
+export function obterRotaAtivaLocal() {
+  try {
+    const raw = localStorage.getItem(KEY_ACTIVE_ROUTE)
+    if (!raw) return ''
+    const obj = JSON.parse(raw)
+    return obj?.qr_token ? String(obj.qr_token) : ''
+  } catch {
+    return ''
+  }
+}
+
+export function limparRotaAtivaLocal(qrToken = null) {
+  try {
+    if (!qrToken) {
+      localStorage.removeItem(KEY_ACTIVE_ROUTE)
+      return
+    }
+    const atual = obterRotaAtivaLocal()
+    if (atual === qrToken) localStorage.removeItem(KEY_ACTIVE_ROUTE)
+  } catch {
+    /* ignore */
+  }
+}
 
 export function isIosDevice() {
   if (typeof navigator === 'undefined') return false
@@ -189,10 +232,17 @@ export function registrarRotaRecente(info) {
         motorista_nome: info.motorista_nome || '',
         total_paradas: Number(info.total_paradas || 0),
         entregues: Number(info.entregues || 0),
+        devolvidas: Number(info.devolvidas || 0),
+        peso_total_kg: Number(info.peso_total_kg || 0),
+        total_caixas: Number(info.total_caixas || 0),
+        iniciado_em: info.iniciado_em || null,
+        concluido_em: info.concluido_em || null,
+        duracao_min: info.duracao_min ?? null,
+        paradas_resumo: Array.isArray(info.paradas_resumo) ? info.paradas_resumo.slice(0, 40) : [],
         aberto_em: new Date().toISOString(),
       },
       ...atual,
-    ].slice(0, 12)
+    ].slice(0, 30)
     localStorage.setItem(KEY_RECENT_ROUTES, JSON.stringify(next))
   } catch {
     /* ignore */

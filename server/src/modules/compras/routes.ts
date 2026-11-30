@@ -96,6 +96,10 @@ export function registerComprasRoutes(app: FastifyInstance, conn: DbConnection):
     async (req) => {
       const ctx = req.authCtx!
       const raw = await lerTenantFeatures(conn.db, ctx.tenantId)
+      const normModoComprovante = (val: unknown, fallback: 'DESATIVADO' | 'OPCIONAL' | 'OBRIGATORIO') => {
+        const s = String(val ?? '').trim().toUpperCase()
+        return s === 'DESATIVADO' || s === 'OPCIONAL' || s === 'OBRIGATORIO' ? s : fallback
+      }
       return {
         success: true,
         data: {
@@ -103,6 +107,11 @@ export function registerComprasRoutes(app: FastifyInstance, conn: DbConnection):
           rastreio_motorista_ativo: raw.rastreio_motorista_ativo !== false,
           impressao_romaneio_padrao:
             String(raw.impressao_romaneio_padrao || 'OPCAO_B') === 'OPCAO_A' ? 'OPCAO_A' : 'OPCAO_B',
+          motorista_foto_canhoto: normModoComprovante(raw.motorista_foto_canhoto, 'OBRIGATORIO'),
+          motorista_assinatura_dedo: normModoComprovante(raw.motorista_assinatura_dedo, 'DESATIVADO'),
+          motorista_foto_recusa_obrigatoria: raw.motorista_foto_recusa_obrigatoria !== false,
+          motorista_checklist_saida_obrigatorio: raw.motorista_checklist_saida_obrigatorio !== false,
+          motorista_rastreio_gps_tempo_real: raw.motorista_rastreio_gps_tempo_real !== false,
           exigir_temperatura_recebimento: Boolean(raw.exigir_temperatura_recebimento),
           exigir_nf_para_expedir: Boolean(raw.exigir_nf_para_expedir),
           controlar_estoque_insumos: Boolean(raw.controlar_estoque_insumos),
@@ -151,6 +160,11 @@ export function registerComprasRoutes(app: FastifyInstance, conn: DbConnection):
         trava_recebimento_sem_pc?: boolean
         rastreio_motorista_ativo?: boolean
         impressao_romaneio_padrao?: string
+        motorista_foto_canhoto?: string
+        motorista_assinatura_dedo?: string
+        motorista_foto_recusa_obrigatoria?: boolean
+        motorista_checklist_saida_obrigatorio?: boolean
+        motorista_rastreio_gps_tempo_real?: boolean
         exigir_temperatura_recebimento?: boolean
         exigir_nf_para_expedir?: boolean
         controlar_estoque_insumos?: boolean
@@ -174,6 +188,25 @@ export function registerComprasRoutes(app: FastifyInstance, conn: DbConnection):
       }
       if (body.impressao_romaneio_padrao !== undefined) {
         next.impressao_romaneio_padrao = body.impressao_romaneio_padrao === 'OPCAO_A' ? 'OPCAO_A' : 'OPCAO_B'
+      }
+      if (body.motorista_foto_canhoto !== undefined) {
+        const m = String(body.motorista_foto_canhoto || '').trim().toUpperCase()
+        next.motorista_foto_canhoto =
+          m === 'DESATIVADO' || m === 'OPCIONAL' || m === 'OBRIGATORIO' ? m : 'OBRIGATORIO'
+      }
+      if (body.motorista_assinatura_dedo !== undefined) {
+        const m = String(body.motorista_assinatura_dedo || '').trim().toUpperCase()
+        next.motorista_assinatura_dedo =
+          m === 'DESATIVADO' || m === 'OPCIONAL' || m === 'OBRIGATORIO' ? m : 'DESATIVADO'
+      }
+      if (body.motorista_foto_recusa_obrigatoria !== undefined) {
+        next.motorista_foto_recusa_obrigatoria = Boolean(body.motorista_foto_recusa_obrigatoria)
+      }
+      if (body.motorista_checklist_saida_obrigatorio !== undefined) {
+        next.motorista_checklist_saida_obrigatorio = Boolean(body.motorista_checklist_saida_obrigatorio)
+      }
+      if (body.motorista_rastreio_gps_tempo_real !== undefined) {
+        next.motorista_rastreio_gps_tempo_real = Boolean(body.motorista_rastreio_gps_tempo_real)
       }
       if (body.exigir_temperatura_recebimento !== undefined) {
         next.exigir_temperatura_recebimento = Boolean(body.exigir_temperatura_recebimento)

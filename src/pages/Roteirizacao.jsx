@@ -32,6 +32,7 @@ import {
   Camera,
   ClipboardCheck,
   MessageCircle,
+  Radio,
   ShieldCheck,
   Smartphone,
 } from 'lucide-react'
@@ -43,6 +44,7 @@ import { cadastrosQueries } from '../queries/cadastros'
 import { ApiModeRequiredBanner } from '../components/shared/ApiModeRequiredBanner'
 import { RomaneioConsolidadoRotaPrint } from '../components/shared/RomaneioConsolidadoRotaPrint'
 import { SmartSearchSelect } from '../components/shared/SmartSearchSelect'
+import { ControlTowerPainel } from '../components/roteirizacao/ControlTowerPainel'
 
 const fmtKg = (v) =>
   `${Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} kg`
@@ -110,11 +112,16 @@ export function Roteirizacao() {
   const podeCarregar = temAlgumaPermissao(operador, ['roteirizacao_carregamento', 'saida', 'expedicao', 'roteirizacao'])
   const podeAcessar = podeGerir || podeCarregar
 
-  const [grupoLista, setGrupoLista] = useState('ABERTO') // 'ABERTO' | 'HISTORICO'
+  const [grupoLista, setGrupoLista] = useState('ABERTO') // 'CONTROL_TOWER' | 'ABERTO' | 'HISTORICO'
   const [embarques, setEmbarques] = useState([])
   const [configModulos, setConfigModulos] = useState({
     rastreio_motorista_ativo: true,
     impressao_romaneio_padrao: 'OPCAO_B',
+    motorista_foto_canhoto: 'OBRIGATORIO',
+    motorista_assinatura_dedo: 'DESATIVADO',
+    motorista_foto_recusa_obrigatoria: true,
+    motorista_checklist_saida_obrigatorio: true,
+    motorista_rastreio_gps_tempo_real: true,
   })
   const [rotas, setRotas] = useState([])
   const [transportadoras, setTransportadoras] = useState([])
@@ -181,7 +188,7 @@ export function Roteirizacao() {
     setLoading(true)
     try {
       const [resEmb, resRotas, resTransp, resVeic] = await Promise.all([
-        roteirizacaoQueries.listarEmbarques(grupoLista),
+        roteirizacaoQueries.listarEmbarques(grupoLista === 'CONTROL_TOWER' ? 'ABERTO' : grupoLista),
         podeGerir ? cadastrosQueries.listarRotas().catch(() => []) : Promise.resolve([]),
         podeGerir ? cadastrosQueries.listarTransportadoras().catch(() => []) : Promise.resolve([]),
         cadastrosQueries.listarTiposVeiculo().catch(() => []),
@@ -733,6 +740,13 @@ export function Roteirizacao() {
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
+                className={`btn ${grupoLista === 'CONTROL_TOWER' ? 'btn--primary' : 'btn--secondary'}`}
+                onClick={() => setGrupoLista('CONTROL_TOWER')}
+              >
+                <Radio size={15} /> Control Tower (Ao Vivo)
+              </button>
+              <button
+                type="button"
                 className={`btn ${grupoLista === 'ABERTO' ? 'btn--primary' : 'btn--secondary'}`}
                 onClick={() => setGrupoLista('ABERTO')}
               >
@@ -756,7 +770,7 @@ export function Roteirizacao() {
                     <Gauge size={15} /> Veículos ({tiposVeiculo.length})
                   </button>
                   <button type="button" className="btn btn--secondary" onClick={() => setModalConfigOpen(true)}>
-                    <Settings size={15} /> Config. ({configModulos.rastreio_motorista_ativo ? 'QR Ativo' : 'Manual'})
+                    <Settings size={15} /> Config. App Motorista
                   </button>
                   <button type="button" className="btn btn--primary" onClick={abrirModalNovoEmbarque}>
                     <Plus size={16} /> + Criar Embarque
@@ -766,7 +780,13 @@ export function Roteirizacao() {
             </div>
           </div>
 
-          {loading ? (
+          {grupoLista === 'CONTROL_TOWER' ? (
+            <ControlTowerPainel
+              onAbrirEmbarque={(embId) => abrirEmbarque(embId)}
+              onToastSuccess={toastSuccess}
+              onToastError={toastError}
+            />
+          ) : loading ? (
             <div className="card" style={{ padding: 40, textAlign: 'center' }}>
               Carregando central de embarques...
             </div>
@@ -1986,28 +2006,99 @@ export function Roteirizacao() {
         </div>
       )}
 
-      {/* MODAL CONFIGURAÇÕES DO MÓDULO (RASTREIO QR ON/OFF + MODO PADRÃO IMPRESSÃO) */}
+      {/* MODAL CONFIGURAÇÕES DO MÓDULO (PARÂMETROS POR EMPRESA) */}
       {modalConfigOpen && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, zIndex: 95, backgroundColor: 'rgba(5,9,18,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-          <div className="card" style={{ width: '95vw', maxWidth: 480, padding: 20 }}>
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, zIndex: 95, backgroundColor: 'rgba(5,9,18,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+          <div className="card" style={{ width: '95vw', maxWidth: 580, maxHeight: '90dvh', overflowY: 'auto', padding: 22 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 style={{ margin: 0 }}>Configurações de Roteirização</h3>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Settings size={18} className="text-primary" /> Parâmetros da Logística &amp; App Motorista
+              </h3>
               <button type="button" className="btn btn--ghost btn--sm" onClick={() => setModalConfigOpen(false)}>
                 <X size={16} />
               </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 12, borderRadius: 8, border: '1px solid var(--border-color)', cursor: 'pointer' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: 12, borderRadius: 8, border: '1px solid var(--border-color)', cursor: 'pointer' }}>
                 <div>
                   <div style={{ fontWeight: 700 }}>Rastreio Mobile do Motorista (QR Code)</div>
                   <div className="text-muted text-xs">
-                    Habilita leitura do QR Code pelo celular do motorista para informar placa e dar baixa nas paradas em tempo real.
+                    Habilita leitura do QR Code pelo celular do motorista para operar entregas em tempo real.
                   </div>
                 </div>
                 <input
                   type="checkbox"
-                  checked={configModulos.rastreio_motorista_ativo}
+                  checked={configModulos.rastreio_motorista_ativo !== false}
                   onChange={(e) => handleToggleConfig({ rastreio_motorista_ativo: e.target.checked })}
+                />
+              </label>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div>
+                  <label className="form-label">Foto do Canhoto na Entrega</label>
+                  <select
+                    className="form-input"
+                    value={configModulos.motorista_foto_canhoto || 'OBRIGATORIO'}
+                    onChange={(e) => handleToggleConfig({ motorista_foto_canhoto: e.target.value })}
+                  >
+                    <option value="OBRIGATORIO">Obrigatório (Padrão)</option>
+                    <option value="OPCIONAL">Opcional</option>
+                    <option value="DESATIVADO">Desativado (Ocultar)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label">Assinatura de Dedo na Tela</label>
+                  <select
+                    className="form-input"
+                    value={configModulos.motorista_assinatura_dedo || 'DESATIVADO'}
+                    onChange={(e) => handleToggleConfig({ motorista_assinatura_dedo: e.target.value })}
+                  >
+                    <option value="DESATIVADO">Desativado (Ocultar)</option>
+                    <option value="OPCIONAL">Opcional</option>
+                    <option value="OBRIGATORIO">Obrigatório</option>
+                  </select>
+                </div>
+              </div>
+
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: 12, borderRadius: 8, border: '1px solid var(--border-color)', cursor: 'pointer' }}>
+                <div>
+                  <div style={{ fontWeight: 700 }}>Foto Obrigatória em Recusa / Ocorrência</div>
+                  <div className="text-muted text-xs">
+                    Exige foto comprobatória para registrar recusa (avaria, validade, divergência ou local fechado).
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={configModulos.motorista_foto_recusa_obrigatoria !== false}
+                  onChange={(e) => handleToggleConfig({ motorista_foto_recusa_obrigatoria: e.target.checked })}
+                />
+              </label>
+
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: 12, borderRadius: 8, border: '1px solid var(--border-color)', cursor: 'pointer' }}>
+                <div>
+                  <div style={{ fontWeight: 700 }}>Checklist de Saída Obrigatório</div>
+                  <div className="text-muted text-xs">
+                    Bloqueia o registro de entregas até o motorista confirmar o Checklist de Saída e iniciar o percurso.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={configModulos.motorista_checklist_saida_obrigatorio !== false}
+                  onChange={(e) => handleToggleConfig({ motorista_checklist_saida_obrigatorio: e.target.checked })}
+                />
+              </label>
+
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: 12, borderRadius: 8, border: '1px solid var(--border-color)', cursor: 'pointer' }}>
+                <div>
+                  <div style={{ fontWeight: 700 }}>Compartilhamento GPS em Tempo Real (Control Tower)</div>
+                  <div className="text-muted text-xs">
+                    Envia a localização do motorista automaticamente a cada 30s enquanto a rota estiver em andamento.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={configModulos.motorista_rastreio_gps_tempo_real !== false}
+                  onChange={(e) => handleToggleConfig({ motorista_rastreio_gps_tempo_real: e.target.checked })}
                 />
               </label>
 

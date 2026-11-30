@@ -17,6 +17,11 @@ export const roteirizacaoQueries = {
     return await apiRequest('/api/roteirizacao/minhas-rotas')
   },
 
+  async obterControlTower(dataIso = '') {
+    requireApi()
+    return await apiRequest(`/api/roteirizacao/control-tower${buildQueryString({ data: dataIso || undefined })}`)
+  },
+
   async listarPedidosDisponiveis(opts = null) {
     requireApi()
     const params =

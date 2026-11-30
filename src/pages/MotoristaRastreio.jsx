@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowLeft,
+  Award,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -10,15 +11,20 @@ import {
   ClipboardCheck,
   Clock,
   DollarSign,
+  History,
+  Lock,
   MapPin,
   MessageCircle,
   Navigation,
   Package,
   PenTool,
   Phone,
+  PlayCircle,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Thermometer,
+  Timer,
   Trash2,
   Truck,
   Wifi,
@@ -32,16 +38,19 @@ import { PwaInstallBanner } from '../components/shared/PwaInstallBanner'
 import {
   comprimirFotoImagem,
   enfileirarAcaoOffline,
+  formatarDuracaoMin,
   gerarLinkGoogleMapsCoords,
   gerarLinkMaps,
   gerarLinkWaze,
   gerarLinkWhatsApp,
   lerCacheRota,
+  limparRotaAtivaLocal,
   listarFilaOffline,
   obterGpsAtual,
   registrarRotaRecente,
   removerAcaoOffline,
   salvarCacheRota,
+  salvarRotaAtivaLocal,
 } from '../utils/motoristaPwa'
 
 const STATUS_CFG = {
@@ -130,9 +139,16 @@ export function MotoristaRastreio() {
 
   // Modal Visualizar Comprovante já enviado
   const [podVisualizar, setPodVisualizar] = useState(null)
+  // Erro interno dentro dos modais POD / Recusa + Overlay de Conclusão Animada
+  const [erroModal, setErroModal] = useState('')
+  const [modalRotaConcluida, setModalRotaConcluida] = useState(null)
+  const [gpsLiveAtivo, setGpsLiveAtivo] = useState(false)
+  const [gpsUltimoEnvio, setGpsUltimoEnvio] = useState(null)
+  const [agoraTick, setAgoraTick] = useState(() => Date.now())
 
   const inputFotoPodRef = useRef(null)
   const inputFotoRecusaRef = useRef(null)
+  const checklistRef = useRef(null)
 
   const atualizarFilaLocal = useCallback(() => {
     setFilaOffline(listarFilaOffline(qrToken))
@@ -148,7 +164,15 @@ export function MotoristaRastreio() {
       salvarCacheRota(qrToken, res)
 
       const r = res?.rota
+      const cfg = res?.config || {}
+      const checklistObrig = cfg.motorista_checklist_saida_obrigatorio !== false
       if (r) {
+        if (r.status === 'CONCLUIDO') {
+          limparRotaAtivaLocal(qrToken)
+        } else {
+          salvarRotaAtivaLocal(qrToken)
+        }
+
         setMotoristaNome((prev) => prev || r.motorista_nome || '')
         setVeiculoPlaca((prev) => prev || r.veiculo_placa || '')
         const ck = r.checklist_saida || {}
@@ -162,10 +186,12 @@ export function MotoristaRastreio() {
           setChecklistAberto(false)
         } else {
           if (r.temperatura_bau != null) setTempSaida((prev) => prev || String(r.temperatura_bau))
-          setChecklistAberto(r.status !== 'CONCLUIDO' && (!r.motorista_nome || !r.veiculo_placa))
+          setChecklistAberto(r.status !== 'CONCLUIDO' && (checklistObrig || !r.motorista_nome || !r.veiculo_placa))
         }
 
         const paradasArr = res?.paradas || []
+        const entreguesCnt = paradasArr.filter((x) => x.status_entrega === 'ENTREGUE').length
+        const devolvidasCnt = paradasArr.filter((x) => x.status_entrega === 'DEVOLVIDA').length
         registrarRotaRecente({
           qr_token: qrToken,
           codigo: r.codigo,
@@ -175,9 +201,27 @@ export function MotoristaRastreio() {
           veiculo_placa: r.veiculo_placa,
           motorista_nome: r.motorista_nome,
           total_paradas: paradasArr.length,
-          entregues: paradasArr.filter((x) => x.status_entrega === 'ENTREGUE').length,
+          entregues: entreguesCnt,
+          devolvidas: devolvidasCnt,
+          peso_total_kg: paradasArr.reduce((s, x) => s + Number(x.total_kg || 0), 0),
+          total_caixas: paradasArr.reduce((s, x) => s + Number(x.total_caixas || 0), 0),
+          iniciado_em: r.iniciado_em || null,
+          concluido_em: r.concluido_em || null,
+          duracao_min: r.duracao_min ?? null,
+          paradas_resumo: paradasArr.map((p) => ({
+            pedido_id: p.pedido_id,
+            ordem_parada: p.ordem_parada,
+            cliente: p.cliente,
+            pedido_codigo: p.pedido_codigo,
+            status_entrega: p.status_entrega,
+            recebedor_nome: p.recebedor_nome,
+            motivo_recusa: p.motivo_recusa,
+            chegou_em: p.chegou_em,
+            concluido_at: p.concluido_at,
+          })),
         })
       }
+      return res
     } catch (err) {
       const cached = lerCacheRota(qrToken)
       if (cached) {
@@ -186,6 +230,7 @@ export function MotoristaRastreio() {
       } else {
         setErro(err.message || 'Não foi possível carregar este roteiro.')
       }
+      return null
     } finally {
       setLoading(false)
     }
@@ -235,6 +280,135 @@ export function MotoristaRastreio() {
       window.removeEventListener('offline', onOffline)
     }
   }, [sincronizarFilaOffline])
+
+  const configMotorista = useMemo(() => {
+    const c = dados?.config || {}
+    return {
+      motorista_foto_canhoto: c.motorista_foto_canhoto || 'OBRIGATORIO',
+      motorista_assinatura_dedo: c.motorista_assinatura_dedo || 'DESATIVADO',
+      motorista_foto_recusa_obrigatoria: c.motorista_foto_recusa_obrigatoria !== false,
+      motorista_checklist_saida_obrigatorio: c.motorista_checklist_saida_obrigatorio !== false,
+      motorista_rastreio_gps_tempo_real: c.motorista_rastreio_gps_tempo_real !== false,
+    }
+  }, [dados?.config])
+
+  const rota = dados?.rota
+  const paradas = dados?.paradas || []
+  const checklistConcluido = Boolean(rota?.checklist_saida?.concluido_em)
+  const bloqueadoPorChecklist =
+    Boolean(rota) &&
+    rota.status !== 'CONCLUIDO' &&
+    configMotorista.motorista_checklist_saida_obrigatorio &&
+    !checklistConcluido
+
+  // Travar rolagem do fundo quando qualquer modal estiver aberto (evita bug de scroll travado no iOS Safari!)
+  const algumModalAberto = Boolean(modalPod || modalRecusa || podVisualizar || modalRotaConcluida)
+  useEffect(() => {
+    if (!algumModalAberto) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [algumModalAberto])
+
+  // Atualiza cronômetro da viagem a cada 30s enquanto em rota
+  useEffect(() => {
+    if (!rota?.iniciado_em || rota?.status === 'CONCLUIDO') return
+    const timer = setInterval(() => setAgoraTick(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [rota?.iniciado_em, rota?.status])
+
+  // Rastreamento GPS automático em tempo real (a cada 30s com app aberto, se parâmetro ativo)
+  useEffect(() => {
+    if (
+      !configMotorista.motorista_rastreio_gps_tempo_real ||
+      !rota ||
+      rota.status !== 'EM_ROTA' ||
+      bloqueadoPorChecklist ||
+      !online ||
+      typeof window === 'undefined' ||
+      !window.isSecureContext ||
+      !navigator?.geolocation
+    ) {
+      setGpsLiveAtivo(false)
+      return
+    }
+
+    let cancelado = false
+    const enviarPingGps = async () => {
+      if (cancelado || document.visibilityState === 'hidden') return
+      const gps = await obterGpsAtual(6000)
+      if (!gps || cancelado) return
+      try {
+        await roteirizacaoQueries.atualizarLocalizacaoPublica(qrToken, gps)
+        if (!cancelado) {
+          setGpsLiveAtivo(true)
+          setGpsUltimoEnvio(new Date().toISOString())
+        }
+      } catch {
+        /* silencioso para não interromper motorista */
+      }
+    }
+
+    enviarPingGps()
+    const intervalId = setInterval(enviarPingGps, 30_000)
+    return () => {
+      cancelado = true
+      clearInterval(intervalId)
+    }
+  }, [configMotorista.motorista_rastreio_gps_tempo_real, rota?.status, bloqueadoPorChecklist, online, qrToken])
+
+  const abrirCelebracaoConclusao = useCallback((dadosAtualizados) => {
+    const r = dadosAtualizados?.rota
+    const pArr = dadosAtualizados?.paradas || []
+    if (!r) return
+    limparRotaAtivaLocal(qrToken)
+    setModalRotaConcluida({
+      codigo: r.codigo,
+      titulo: r.titulo || r.rota_nome || 'Roteiro de Entrega',
+      iniciado_em: r.iniciado_em,
+      concluido_em: r.concluido_em || new Date().toISOString(),
+      duracao_min:
+        r.duracao_min ??
+        (r.iniciado_em
+          ? Math.max(0, Math.round((Date.now() - new Date(r.iniciado_em).getTime()) / 60000))
+          : 0),
+      entregues: pArr.filter((x) => x.status_entrega === 'ENTREGUE').length,
+      recusadas: pArr.filter((x) => x.status_entrega === 'DEVOLVIDA').length,
+      total_caixas: pArr.reduce((s, x) => s + Number(x.total_caixas || 0), 0),
+      total_kg: pArr.reduce((s, x) => s + Number(x.total_kg || 0), 0),
+    })
+  }, [qrToken])
+
+  const focarChecklistObrigatorio = () => {
+    setChecklistAberto(true)
+    setErro('Confirme o Checklist de Saída acima para iniciar a rota e liberar as entregas.')
+    setTimeout(() => {
+      checklistRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 60)
+  }
+
+  const handleIniciarRotaSimples = async () => {
+    setErro('')
+    setMsgSucesso('')
+    setIniciando(true)
+    const gps = await obterGpsAtual(4500)
+    const payload = {
+      motorista_nome: (motoristaNome || rota?.motorista_nome || 'Motorista').trim(),
+      veiculo_placa: (veiculoPlaca || rota?.veiculo_placa || 'SEM-PLACA').trim().toUpperCase(),
+      ...(gps ? { lat: gps.lat, lng: gps.lng } : {}),
+    }
+    try {
+      await roteirizacaoQueries.iniciarRotaPublica(qrToken, payload)
+      setMsgSucesso('Rota iniciada na central! Boa viagem.')
+      await carregar()
+    } catch (err) {
+      setErro(err.message || 'Erro ao iniciar rota.')
+    } finally {
+      setIniciando(false)
+    }
+  }
 
   const handleIniciarRota = async (e) => {
     e.preventDefault()
@@ -299,6 +473,10 @@ export function MotoristaRastreio() {
   }
 
   const handleChegueiNoCliente = async (parada) => {
+    if (bloqueadoPorChecklist) {
+      focarChecklistObrigatorio()
+      return
+    }
     setErro('')
     setMsgSucesso('')
     setSalvandoId(parada.pedido_id)
@@ -326,7 +504,12 @@ export function MotoristaRastreio() {
 
   // Abrir Modal POD (Comprovante Digital)
   const abrirModalPod = (parada) => {
+    if (bloqueadoPorChecklist) {
+      focarChecklistObrigatorio()
+      return
+    }
     setErro('')
+    setErroModal('')
     setModalPod(parada)
     setPodRecebedor(parada.recebedor_nome || '')
     setPodDocumento(parada.recebedor_documento || '')
@@ -345,11 +528,12 @@ export function MotoristaRastreio() {
     const file = e.target.files?.[0]
     if (!file) return
     setComprimindoFoto(true)
+    setErroModal('')
     try {
       const dataUrl = await comprimirFotoImagem(file, 1080, 0.72)
       setPodFoto(dataUrl)
     } catch (err) {
-      setErro(err.message || 'Erro ao processar foto.')
+      setErroModal(err.message || 'Erro ao processar foto.')
     } finally {
       setComprimindoFoto(false)
       e.target.value = ''
@@ -377,12 +561,21 @@ export function MotoristaRastreio() {
     e.preventDefault()
     if (!modalPod) return
     setErro('')
+    setErroModal('')
     if (!podRecebedor.trim()) {
-      setErro('Informe o nome de quem recebeu a mercadoria.')
+      setErroModal('Informe o nome de quem recebeu a mercadoria.')
       return
     }
     if (modalPod.pagamento_na_entrega && !podPagoOk) {
-      setErro('Este pedido exige confirmar o Pagamento na Entrega antes de concluir.')
+      setErroModal('Este pedido exige confirmar o Pagamento na Entrega antes de concluir.')
+      return
+    }
+    if (configMotorista.motorista_foto_canhoto === 'OBRIGATORIO' && !podFoto) {
+      setErroModal('Tire a foto do canhoto assinado — obrigatória nas configurações da empresa.')
+      return
+    }
+    if (configMotorista.motorista_assinatura_dedo === 'OBRIGATORIO' && !podAssinatura) {
+      setErroModal('Colete a assinatura digital do recebedor na tela antes de confirmar.')
       return
     }
 
@@ -396,23 +589,25 @@ export function MotoristaRastreio() {
       pagamento_confirmado: Boolean(podPagoOk),
       forma_pagamento_recebida: podPagoOk ? podFormaPg : '',
       valor_pago: podPagoOk && podValorPago ? Number(String(podValorPago).replace(',', '.')) : null,
-      assinatura_url: podAssinatura || null,
-      canhoto_foto_url: podFoto || null,
+      assinatura_url: configMotorista.motorista_assinatura_dedo === 'DESATIVADO' ? null : (podAssinatura || null),
+      canhoto_foto_url: configMotorista.motorista_foto_canhoto === 'DESATIVADO' ? null : (podFoto || null),
       observacao_motorista: podObs.trim(),
       itens_recusados: podTemDevolucaoParcial ? podItensRecusados : [],
       ...(gps ? { lat: gps.lat, lng: gps.lng } : {}),
     }
 
     try {
-      await roteirizacaoQueries.atualizarParadaPublica(qrToken, modalPod.pedido_id, payload)
+      const resp = await roteirizacaoQueries.atualizarParadaPublica(qrToken, modalPod.pedido_id, payload)
       setMsgSucesso(`Entrega #${modalPod.ordem_parada} (${modalPod.cliente}) confirmada com comprovante digital!`)
       setModalPod(null)
-      await carregar()
+      const atualizado = await carregar()
+      if (resp?.rota_concluida || atualizado?.rota?.status === 'CONCLUIDO') {
+        abrirCelebracaoConclusao(atualizado)
+      }
     } catch (err) {
       if (!navigator.onLine) {
         enfileirarAcaoOffline({ tipo: 'PARADA', qrToken, pedidoId: modalPod.pedido_id, payload })
         atualizarFilaLocal()
-        // Atualiza localmente no cache visual para o motorista continuar a rota
         setDados((prev) =>
           prev
             ? {
@@ -428,7 +623,7 @@ export function MotoristaRastreio() {
         setModalPod(null)
         setMsgSucesso(`Sem internet: comprovante de ${modalPod.cliente} salvo no celular e será enviado ao reconectar!`)
       } else {
-        setErro(err.message)
+        setErroModal(err.message)
       }
     } finally {
       setEnviandoPod(false)
@@ -437,7 +632,12 @@ export function MotoristaRastreio() {
 
   // Modal Recusa / Ocorrência
   const abrirModalRecusa = (parada) => {
+    if (bloqueadoPorChecklist) {
+      focarChecklistObrigatorio()
+      return
+    }
     setErro('')
+    setErroModal('')
     setModalRecusa(parada)
     setRecusaMotivo('LOCAL_FECHADO')
     setRecusaObs('')
@@ -448,11 +648,12 @@ export function MotoristaRastreio() {
     const file = e.target.files?.[0]
     if (!file) return
     setComprimindoFoto(true)
+    setErroModal('')
     try {
       const dataUrl = await comprimirFotoImagem(file, 1080, 0.72)
       setRecusaFoto(dataUrl)
     } catch (err) {
-      setErro(err.message || 'Erro ao processar foto.')
+      setErroModal(err.message || 'Erro ao processar foto.')
     } finally {
       setComprimindoFoto(false)
       e.target.value = ''
@@ -463,6 +664,11 @@ export function MotoristaRastreio() {
     e.preventDefault()
     if (!modalRecusa) return
     setErro('')
+    setErroModal('')
+    if (configMotorista.motorista_foto_recusa_obrigatoria && !recusaFoto) {
+      setErroModal('É obrigatório tirar uma foto da ocorrência (avaria, validade, divergência ou local fechado) para registrar recusa.')
+      return
+    }
     setEnviandoRecusa(true)
     const gps = await obterGpsAtual(4500)
     const motivoLabel = MOTIVOS_RECUSA.find((m) => m.id === recusaMotivo)?.label || recusaMotivo
@@ -474,10 +680,13 @@ export function MotoristaRastreio() {
       ...(gps ? { lat: gps.lat, lng: gps.lng } : {}),
     }
     try {
-      await roteirizacaoQueries.atualizarParadaPublica(qrToken, modalRecusa.pedido_id, payload)
+      const resp = await roteirizacaoQueries.atualizarParadaPublica(qrToken, modalRecusa.pedido_id, payload)
       setMsgSucesso(`Recusa registrada para ${modalRecusa.cliente} — central de logística notificada automaticamente!`)
       setModalRecusa(null)
-      await carregar()
+      const atualizado = await carregar()
+      if (resp?.rota_concluida || atualizado?.rota?.status === 'CONCLUIDO') {
+        abrirCelebracaoConclusao(atualizado)
+      }
     } catch (err) {
       if (!navigator.onLine) {
         enfileirarAcaoOffline({ tipo: 'PARADA', qrToken, pedidoId: modalRecusa.pedido_id, payload })
@@ -485,15 +694,20 @@ export function MotoristaRastreio() {
         setModalRecusa(null)
         setMsgSucesso('Sem internet: recusa salva offline e será enviada automaticamente ao reconectar.')
       } else {
-        setErro(err.message)
+        setErroModal(err.message)
       }
     } finally {
       setEnviandoRecusa(false)
     }
   }
 
-  const rota = dados?.rota
-  const paradas = dados?.paradas || []
+  const duracaoAtualMin = useMemo(() => {
+    if (!rota?.iniciado_em) return null
+    const fimMs = rota?.concluido_em ? new Date(rota.concluido_em).getTime() : agoraTick
+    const iniMs = new Date(rota.iniciado_em).getTime()
+    if (!Number.isFinite(iniMs) || !Number.isFinite(fimMs) || fimMs < iniMs) return 0
+    return Math.round((fimMs - iniMs) / 60000)
+  }, [rota?.iniciado_em, rota?.concluido_em, agoraTick])
 
   const resumoProgresso = useMemo(() => {
     const total = paradas.length
@@ -534,8 +748,6 @@ export function MotoristaRastreio() {
     )
   }
 
-  const checklistConcluido = Boolean(rota?.checklist_saida?.concluido_em)
-
   return (
     <div
       style={{
@@ -548,6 +760,21 @@ export function MotoristaRastreio() {
         paddingRight: 12,
       }}
     >
+      <style>{`
+        @keyframes wmsConfettiFall {
+          0% { transform: translateY(-20px) rotate(0deg); opacity: 1; }
+          100% { transform: translateY(340px) rotate(540deg); opacity: 0; }
+        }
+        @keyframes wmsPopScale {
+          0% { transform: scale(0.55); opacity: 0; }
+          65% { transform: scale(1.08); opacity: 1; }
+          100% { transform: scale(1); opacity: 1; }
+        }
+        @keyframes wmsPulseDot {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.45; transform: scale(0.8); }
+        }
+      `}</style>
       <div style={{ maxWidth: 580, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
         {/* HEADER STICKY MOBILE-FIRST */}
         <div
@@ -570,8 +797,9 @@ export function MotoristaRastreio() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
               <button
                 type="button"
-                onClick={() => navigate('/motorista')}
-                aria-label="Voltar às rotas"
+                onClick={() => navigate('/motorista?hub=1')}
+                aria-label="Voltar às rotas e histórico"
+                title="Hub / Histórico"
                 style={{
                   background: '#1e293b',
                   border: '1px solid #334155',
@@ -608,45 +836,68 @@ export function MotoristaRastreio() {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  padding: '4px 8px',
-                  borderRadius: 99,
-                  background: online ? 'rgba(34,197,94,0.14)' : 'rgba(239,68,68,0.18)',
-                  color: online ? '#4ade80' : '#fca5a5',
-                  border: `1px solid ${online ? 'rgba(34,197,94,0.35)' : 'rgba(239,68,68,0.45)'}`,
-                }}
-              >
-                {online ? <Wifi size={11} /> : <WifiOff size={11} />}
-                {online ? 'Online' : 'Offline'}
-              </span>
-              <button
-                type="button"
-                onClick={handleEnviarGpsAgora}
-                disabled={enviandoGps || !online}
-                title="Enviar minha localização GPS para a central"
-                style={{
-                  background: '#1e293b',
-                  border: '1px solid #334155',
-                  borderRadius: 9,
-                  height: 32,
-                  padding: '0 9px',
-                  color: '#38bdf8',
-                  fontSize: 11,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <MapPin size={13} /> {enviandoGps ? '...' : 'GPS'}
-              </button>
+              {gpsLiveAtivo ? (
+                <span
+                  title={gpsUltimoEnvio ? `Último GPS às ${fmtHora(gpsUltimoEnvio)}` : 'GPS em tempo real ativo'}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    padding: '4px 8px',
+                    borderRadius: 99,
+                    background: 'rgba(16,185,129,0.18)',
+                    color: '#34d399',
+                    border: '1px solid rgba(16,185,129,0.45)',
+                  }}
+                >
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#34d399', animation: 'wmsPulseDot 1.6s infinite' }} />
+                  GPS Ao Vivo
+                </span>
+              ) : (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    padding: '4px 8px',
+                    borderRadius: 99,
+                    background: online ? 'rgba(34,197,94,0.14)' : 'rgba(239,68,68,0.18)',
+                    color: online ? '#4ade80' : '#fca5a5',
+                    border: `1px solid ${online ? 'rgba(34,197,94,0.35)' : 'rgba(239,68,68,0.45)'}`,
+                  }}
+                >
+                  {online ? <Wifi size={11} /> : <WifiOff size={11} />}
+                  {online ? 'Online' : 'Offline'}
+                </span>
+              )}
+              {configMotorista.motorista_rastreio_gps_tempo_real && (
+                <button
+                  type="button"
+                  onClick={handleEnviarGpsAgora}
+                  disabled={enviandoGps || !online}
+                  title="Enviar minha localização GPS para a central"
+                  style={{
+                    background: '#1e293b',
+                    border: '1px solid #334155',
+                    borderRadius: 9,
+                    height: 32,
+                    padding: '0 9px',
+                    color: '#38bdf8',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <MapPin size={13} /> {enviandoGps ? '...' : 'GPS'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={carregar}
@@ -669,6 +920,21 @@ export function MotoristaRastreio() {
               </button>
             </div>
           </div>
+
+          {/* CRONÔMETRO DE PERCURSO (INÍCIO / FIM / DURAÇÃO) */}
+          {rota?.iniciado_em && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#94a3b8', gap: 8, flexWrap: 'wrap' }}>
+              <span>
+                <Clock size={11} style={{ verticalAlign: 'middle' }} /> Início: <strong style={{ color: '#e2e8f0' }}>{fmtHora(rota.iniciado_em)}</strong>
+                {rota.concluido_em ? (
+                  <> → Fim: <strong style={{ color: '#4ade80' }}>{fmtHora(rota.concluido_em)}</strong></>
+                ) : null}
+              </span>
+              <span style={{ color: '#38bdf8', fontWeight: 800 }}>
+                <Timer size={11} style={{ verticalAlign: 'middle' }} /> Percurso: {formatarDuracaoMin(duracaoAtualMin)}
+              </span>
+            </div>
+          )}
 
           {/* BARRA DE PROGRESSO DA ROTA */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -770,14 +1036,22 @@ export function MotoristaRastreio() {
           </div>
         )}
 
-        {/* BLOCO 1: CHECKLIST PRÉ-VIAGEM & DADOS DO VEÍCULO (COLAPSÁVEL) */}
+        {/* BLOCO 1: CHECKLIST PRÉ-VIAGEM & DADOS DO VEÍCULO */}
         {rota && (
           <div
+            ref={checklistRef}
             style={{
-              background: '#111c33',
-              border: `1px solid ${checklistConcluido ? 'rgba(34,197,94,0.45)' : '#1e293b'}`,
+              background: bloqueadoPorChecklist ? 'rgba(245,158,11,0.1)' : '#111c33',
+              border: `1.5px solid ${
+                bloqueadoPorChecklist
+                  ? '#f59e0b'
+                  : checklistConcluido
+                    ? 'rgba(34,197,94,0.45)'
+                    : '#1e293b'
+              }`,
               borderRadius: 14,
               overflow: 'hidden',
+              boxShadow: bloqueadoPorChecklist ? '0 0 0 3px rgba(245,158,11,0.16)' : 'none',
             }}
           >
             <button
@@ -798,10 +1072,30 @@ export function MotoristaRastreio() {
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                <ClipboardCheck size={18} color={checklistConcluido ? '#4ade80' : '#38bdf8'} />
+                <ClipboardCheck size={19} color={bloqueadoPorChecklist ? '#fbbf24' : checklistConcluido ? '#4ade80' : '#38bdf8'} />
                 <div>
-                  <div style={{ fontSize: 13.5, fontWeight: 800 }}>
-                    {checklistConcluido ? 'Checklist de Saída Confirmado' : 'Checklist de Saída & Veículo'}
+                  <div style={{ fontSize: 13.5, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span>
+                      {checklistConcluido
+                        ? 'Checklist de Saída Confirmado'
+                        : bloqueadoPorChecklist
+                          ? 'Checklist de Saída — Preencha para Iniciar'
+                          : 'Checklist de Saída & Veículo (Opcional)'}
+                    </span>
+                    {bloqueadoPorChecklist && (
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: 900,
+                          padding: '2px 7px',
+                          borderRadius: 99,
+                          background: '#f59e0b',
+                          color: '#0f172a',
+                        }}
+                      >
+                        OBRIGATÓRIO
+                      </span>
+                    )}
                   </div>
                   <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
                     {rota.motorista_nome || 'Informe motorista'} • Placa {rota.veiculo_placa || '—'}
@@ -811,6 +1105,19 @@ export function MotoristaRastreio() {
               </div>
               {checklistAberto ? <ChevronUp size={18} color="#94a3b8" /> : <ChevronDown size={18} color="#94a3b8" />}
             </button>
+
+            {bloqueadoPorChecklist && !checklistAberto && (
+              <div style={{ padding: '0 15px 12px' }}>
+                <button
+                  type="button"
+                  className="btn btn--warning"
+                  style={{ width: '100%', height: 42, justifyContent: 'center', fontWeight: 800 }}
+                  onClick={() => setChecklistAberto(true)}
+                >
+                  <ClipboardCheck size={16} /> Abrir Checklist & Iniciar Rota
+                </button>
+              </div>
+            )}
 
             {checklistAberto && (
               <form
@@ -926,6 +1233,89 @@ export function MotoristaRastreio() {
                 </button>
               </form>
             )}
+          </div>
+        )}
+
+        {/* BOTÃO RÁPIDO INICIAR ROTA QUANDO CHECKLIST ESTÁ DESATIVADO NAS CONFIGS */}
+        {rota && !configMotorista.motorista_checklist_saida_obrigatorio && !rota.iniciado_em && rota.status !== 'CONCLUIDO' && (
+          <button
+            type="button"
+            disabled={iniciando}
+            onClick={handleIniciarRotaSimples}
+            style={{
+              width: '100%',
+              height: 50,
+              borderRadius: 14,
+              border: 'none',
+              background: 'linear-gradient(135deg, #2563eb, #06b6d4)',
+              color: '#ffffff',
+              fontWeight: 900,
+              fontSize: 15,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              cursor: 'pointer',
+              boxShadow: '0 8px 20px rgba(37, 99, 235, 0.35)',
+            }}
+          >
+            <PlayCircle size={20} /> {iniciando ? 'Iniciando rota...' : 'Iniciar Rota & Cronômetro Agora'}
+          </button>
+        )}
+
+        {/* AVISO DE BLOQUEIO ENQUANTO CHECKLIST OBRIGATÓRIO NÃO FOR CONFIRMADO */}
+        {bloqueadoPorChecklist && (
+          <div
+            style={{
+              background: 'rgba(245,158,11,0.14)',
+              border: '1px solid rgba(245,158,11,0.45)',
+              borderRadius: 12,
+              padding: '10px 13px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 9,
+              fontSize: 12.5,
+              color: '#fde68a',
+            }}
+          >
+            <Lock size={16} color="#fbbf24" style={{ flexShrink: 0 }} />
+            <span>
+              <strong>Paradas bloqueadas:</strong> confirme o <strong>Checklist de Saída</strong> acima para iniciar a viagem e liberar as entregas.
+            </span>
+          </div>
+        )}
+
+        {/* BANNER ROTA CONCLUÍDA COM RESUMO E BOTÃO PRO HISTÓRICO */}
+        {rota?.status === 'CONCLUIDO' && (
+          <div
+            style={{
+              background: 'linear-gradient(135deg, rgba(16,185,129,0.2), rgba(6,182,212,0.14))',
+              border: '1.5px solid #22c55e',
+              borderRadius: 14,
+              padding: 15,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <Award size={26} color="#4ade80" style={{ flexShrink: 0 }} />
+              <div>
+                <div style={{ fontWeight: 900, fontSize: 15, color: '#4ade80' }}>Rota Finalizada com Sucesso!</div>
+                <div style={{ fontSize: 12, color: '#cbd5e1' }}>
+                  Início {fmtHora(rota.iniciado_em) || '—'} → Fim {fmtHora(rota.concluido_em) || '—'} • Tempo total:{' '}
+                  <strong>{formatarDuracaoMin(duracaoAtualMin)}</strong>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn--success"
+              style={{ height: 42, justifyContent: 'center', fontWeight: 800 }}
+              onClick={() => navigate('/motorista?hub=1&aba=HISTORICO')}
+            >
+              <History size={16} /> Ir para Minhas Rotas & Histórico
+            </button>
           </div>
         )}
 
@@ -1251,38 +1641,61 @@ export function MotoristaRastreio() {
 
                   {/* BOTÕES PRINCIPAIS DA PARADA PENDENTE */}
                   {!finalizada ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 2 }}>
-                      {p.status_entrega !== 'NO_CLIENTE' && (
-                        <button
-                          type="button"
-                          className="btn btn--secondary"
-                          style={{ height: 44, justifyContent: 'center', fontWeight: 700 }}
-                          disabled={salvandoId === p.pedido_id}
-                          onClick={() => handleChegueiNoCliente(p)}
-                        >
-                          <MapPin size={16} />{' '}
-                          {salvandoId === p.pedido_id ? 'Registrando chegada...' : 'Cheguei no Cliente'}
-                        </button>
-                      )}
-                      <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: 8 }}>
-                        <button
-                          type="button"
-                          className="btn btn--success"
-                          style={{ height: 48, justifyContent: 'center', fontWeight: 800, fontSize: 13.5 }}
-                          onClick={() => abrirModalPod(p)}
-                        >
-                          <CheckCircle2 size={17} /> Entregar (Comprovante)
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn--danger"
-                          style={{ height: 48, justifyContent: 'center', fontWeight: 700, fontSize: 13 }}
-                          onClick={() => abrirModalRecusa(p)}
-                        >
-                          <XCircle size={16} /> Recusa
-                        </button>
+                    bloqueadoPorChecklist ? (
+                      <button
+                        type="button"
+                        onClick={focarChecklistObrigatorio}
+                        style={{
+                          height: 44,
+                          borderRadius: 10,
+                          border: '1px dashed rgba(245,158,11,0.55)',
+                          background: 'rgba(245,158,11,0.08)',
+                          color: '#fde68a',
+                          fontWeight: 700,
+                          fontSize: 12.5,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 6,
+                        }}
+                      >
+                        <Lock size={14} /> Confirme o Checklist de Saída para liberar entrega
+                      </button>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 2 }}>
+                        {p.status_entrega !== 'NO_CLIENTE' && (
+                          <button
+                            type="button"
+                            className="btn btn--secondary"
+                            style={{ height: 44, justifyContent: 'center', fontWeight: 700 }}
+                            disabled={salvandoId === p.pedido_id}
+                            onClick={() => handleChegueiNoCliente(p)}
+                          >
+                            <MapPin size={16} />{' '}
+                            {salvandoId === p.pedido_id ? 'Registrando chegada...' : 'Cheguei no Cliente'}
+                          </button>
+                        )}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="btn btn--success"
+                            style={{ height: 48, justifyContent: 'center', fontWeight: 800, fontSize: 13.5 }}
+                            onClick={() => abrirModalPod(p)}
+                          >
+                            <CheckCircle2 size={17} /> Entregar (Comprovante)
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--danger"
+                            style={{ height: 48, justifyContent: 'center', fontWeight: 700, fontSize: 13 }}
+                            onClick={() => abrirModalRecusa(p)}
+                          >
+                            <XCircle size={16} /> Recusa
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )
                   ) : (
                     /* RESUMO DA PARADA CONCLUÍDA / RECUSADA */
                     <div
@@ -1356,7 +1769,7 @@ export function MotoristaRastreio() {
       </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* MODAL 1: COMPROVANTE DIGITAL DE ENTREGA (POD — FOTO + ASSINATURA + PG) */}
+      {/* MODAL 1: COMPROVANTE DIGITAL DE ENTREGA (POD — CONFIGURÁVEL POR EMPRESA) */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {modalPod && (
         <div
@@ -1368,6 +1781,7 @@ export function MotoristaRastreio() {
             display: 'flex',
             alignItems: 'flex-end',
             justifyContent: 'center',
+            overscrollBehavior: 'contain',
           }}
           onClick={(e) => e.target === e.currentTarget && !enviandoPod && setModalPod(null)}
         >
@@ -1375,7 +1789,7 @@ export function MotoristaRastreio() {
             style={{
               width: '100%',
               maxWidth: 580,
-              maxHeight: '94vh',
+              maxHeight: '90dvh',
               background: '#0f172a',
               borderTopLeftRadius: 20,
               borderTopRightRadius: 20,
@@ -1383,7 +1797,6 @@ export function MotoristaRastreio() {
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
-              paddingBottom: 'env(safe-area-inset-bottom)',
             }}
           >
             <div
@@ -1394,6 +1807,7 @@ export function MotoristaRastreio() {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
+                flexShrink: 0,
               }}
             >
               <div>
@@ -1415,12 +1829,37 @@ export function MotoristaRastreio() {
               onSubmit={handleConfirmarEntregaPod}
               style={{
                 padding: 16,
+                paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 28px)',
+                flex: '1 1 auto',
+                minHeight: 0,
                 overflowY: 'auto',
+                WebkitOverflowScrolling: 'touch',
+                overscrollBehavior: 'contain',
+                touchAction: 'pan-y',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 14,
               }}
             >
+              {erroModal && (
+                <div
+                  style={{
+                    background: 'rgba(239,68,68,0.18)',
+                    border: '1px solid #ef4444',
+                    color: '#fecaca',
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                  <span>{erroModal}</span>
+                </div>
+              )}
               {/* RECEBEDOR */}
               <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: 10 }}>
                 <div>
@@ -1538,66 +1977,98 @@ export function MotoristaRastreio() {
                 )}
               </div>
 
-              {/* ASSINATURA DIGITAL NA TELA */}
-              <AssinaturaCanvas value={podAssinatura} onChange={setPodAssinatura} height={155} />
-
-              {/* FOTO DO CANHOTO / NOTA (CÂMERA DO IPHONE) */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <Camera size={13} color="#38bdf8" /> FOTO DO CANHOTO ASSINADO / CARGA
-                </div>
-                <input
-                  ref={inputFotoPodRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  style={{ display: 'none' }}
-                  onChange={handleFotoPodChange}
-                />
-                {podFoto ? (
-                  <div style={{ position: 'relative', borderRadius: 10, overflow: 'hidden', border: '2px solid #22c55e' }}>
-                    <img src={podFoto} alt="Foto do canhoto" style={{ width: '100%', maxHeight: 220, objectFit: 'cover', display: 'block' }} />
-                    <div style={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: 6 }}>
-                      <button
-                        type="button"
-                        className="btn btn--secondary btn--sm"
-                        onClick={() => inputFotoPodRef.current?.click()}
-                      >
-                        <Camera size={13} /> Refazer
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn--danger btn--sm"
-                        onClick={() => setPodFoto('')}
-                      >
-                        <Trash2 size={13} />
-                      </button>
+              {/* ASSINATURA DIGITAL NA TELA (CONFORME PARÂMETRO DA EMPRESA) */}
+              {configMotorista.motorista_assinatura_dedo !== 'DESATIVADO' && (
+                <div>
+                  <AssinaturaCanvas value={podAssinatura} onChange={setPodAssinatura} height={155} />
+                  {configMotorista.motorista_assinatura_dedo === 'OBRIGATORIO' && !podAssinatura && (
+                    <div style={{ fontSize: 11, color: '#fbbf24', marginTop: 4, fontWeight: 700 }}>
+                      * Assinatura obrigatória nas configurações da empresa.
                     </div>
+                  )}
+                </div>
+              )}
+
+              {/* FOTO DO CANHOTO / NOTA (CONFORME PARÂMETRO DA EMPRESA) */}
+              {configMotorista.motorista_foto_canhoto !== 'DESATIVADO' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 5 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Camera size={13} color="#38bdf8" /> FOTO DO CANHOTO ASSINADO / CARGA
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 900,
+                        padding: '2px 7px',
+                        borderRadius: 99,
+                        background:
+                          configMotorista.motorista_foto_canhoto === 'OBRIGATORIO'
+                            ? 'rgba(239,68,68,0.2)'
+                            : 'rgba(148,163,184,0.16)',
+                        color: configMotorista.motorista_foto_canhoto === 'OBRIGATORIO' ? '#fca5a5' : '#94a3b8',
+                        border:
+                          configMotorista.motorista_foto_canhoto === 'OBRIGATORIO'
+                            ? '1px solid rgba(239,68,68,0.45)'
+                            : '1px solid #334155',
+                      }}
+                    >
+                      {configMotorista.motorista_foto_canhoto === 'OBRIGATORIO' ? 'OBRIGATÓRIO' : 'OPCIONAL'}
+                    </span>
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => inputFotoPodRef.current?.click()}
-                    disabled={comprimindoFoto}
-                    style={{
-                      height: 52,
-                      borderRadius: 11,
-                      border: '1.5px dashed #38bdf8',
-                      background: 'rgba(56,189,248,0.08)',
-                      color: '#7dd3fc',
-                      fontWeight: 700,
-                      fontSize: 13.5,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 8,
-                    }}
-                  >
-                    <Camera size={18} /> {comprimindoFoto ? 'Processando foto...' : 'Tirar Foto do Canhoto com a Câmera'}
-                  </button>
-                )}
-              </div>
+                  <input
+                    ref={inputFotoPodRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    style={{ display: 'none' }}
+                    onChange={handleFotoPodChange}
+                  />
+                  {podFoto ? (
+                    <div style={{ position: 'relative', borderRadius: 10, overflow: 'hidden', border: '2px solid #22c55e' }}>
+                      <img src={podFoto} alt="Foto do canhoto" style={{ width: '100%', maxHeight: 220, objectFit: 'cover', display: 'block' }} />
+                      <div style={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--sm"
+                          onClick={() => inputFotoPodRef.current?.click()}
+                        >
+                          <Camera size={13} /> Refazer
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--danger btn--sm"
+                          onClick={() => setPodFoto('')}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => inputFotoPodRef.current?.click()}
+                      disabled={comprimindoFoto}
+                      style={{
+                        height: 54,
+                        borderRadius: 11,
+                        border: `1.5px dashed ${configMotorista.motorista_foto_canhoto === 'OBRIGATORIO' ? '#38bdf8' : '#475569'}`,
+                        background: 'rgba(56,189,248,0.08)',
+                        color: '#7dd3fc',
+                        fontWeight: 800,
+                        fontSize: 13.5,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <Camera size={18} /> {comprimindoFoto ? 'Processando foto...' : 'Tirar Foto do Canhoto com a Câmera'}
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* DEVOLUÇÃO PARCIAL (OPCIONAL) */}
               {(modalPod.itens_pedido || []).length > 0 && (
@@ -1720,6 +2191,7 @@ export function MotoristaRastreio() {
             display: 'flex',
             alignItems: 'flex-end',
             justifyContent: 'center',
+            overscrollBehavior: 'contain',
           }}
           onClick={(e) => e.target === e.currentTarget && !enviandoRecusa && setModalRecusa(null)}
         >
@@ -1727,7 +2199,7 @@ export function MotoristaRastreio() {
             style={{
               width: '100%',
               maxWidth: 560,
-              maxHeight: '92vh',
+              maxHeight: '90dvh',
               background: '#0f172a',
               borderTopLeftRadius: 20,
               borderTopRightRadius: 20,
@@ -1735,7 +2207,6 @@ export function MotoristaRastreio() {
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
-              paddingBottom: 'env(safe-area-inset-bottom)',
             }}
           >
             <div
@@ -1746,6 +2217,7 @@ export function MotoristaRastreio() {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
+                flexShrink: 0,
               }}
             >
               <div>
@@ -1763,7 +2235,42 @@ export function MotoristaRastreio() {
               </button>
             </div>
 
-            <form onSubmit={handleConfirmarRecusa} style={{ padding: 16, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 13 }}>
+            <form
+              onSubmit={handleConfirmarRecusa}
+              style={{
+                padding: 16,
+                paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 28px)',
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
+                WebkitOverflowScrolling: 'touch',
+                overscrollBehavior: 'contain',
+                touchAction: 'pan-y',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 13,
+              }}
+            >
+              {erroModal && (
+                <div
+                  style={{
+                    background: 'rgba(239,68,68,0.18)',
+                    border: '1px solid #ef4444',
+                    color: '#fecaca',
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                  <span>{erroModal}</span>
+                </div>
+              )}
+
               <div>
                 <label className="form-label">Selecione o Motivo *</label>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
@@ -1794,7 +2301,28 @@ export function MotoristaRastreio() {
               </div>
 
               <div>
-                <label className="form-label">Foto da Ocorrência / Fachada (Recomendado)</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <label className="form-label" style={{ marginBottom: 0 }}>
+                    Foto da Ocorrência / Avaria / Local Fechado
+                  </label>
+                  <span
+                    style={{
+                      fontSize: 9.5,
+                      fontWeight: 900,
+                      padding: '2px 7px',
+                      borderRadius: 99,
+                      background: configMotorista.motorista_foto_recusa_obrigatoria
+                        ? 'rgba(239,68,68,0.2)'
+                        : 'rgba(148,163,184,0.16)',
+                      color: configMotorista.motorista_foto_recusa_obrigatoria ? '#fca5a5' : '#94a3b8',
+                      border: configMotorista.motorista_foto_recusa_obrigatoria
+                        ? '1px solid rgba(239,68,68,0.45)'
+                        : '1px solid #334155',
+                    }}
+                  >
+                    {configMotorista.motorista_foto_recusa_obrigatoria ? 'OBRIGATÓRIO' : 'OPCIONAL'}
+                  </span>
+                </div>
                 <input
                   ref={inputFotoRecusaRef}
                   type="file"
@@ -1883,8 +2411,11 @@ export function MotoristaRastreio() {
             style={{
               width: '100%',
               maxWidth: 500,
-              maxHeight: '90vh',
+              maxHeight: '90dvh',
               overflowY: 'auto',
+              WebkitOverflowScrolling: 'touch',
+              overscrollBehavior: 'contain',
+              touchAction: 'pan-y',
               background: '#111c33',
               border: '1px solid #334155',
               borderRadius: 14,
@@ -1926,6 +2457,155 @@ export function MotoristaRastreio() {
                 <img src={podVisualizar.canhoto_foto_url} alt="Canhoto" style={{ width: '100%', borderRadius: 8 }} />
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {/* MODAL 4: CELEBRAÇÃO ANIMADA — TODAS AS ENTREGAS FINALIZADAS            */}
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {modalRotaConcluida && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1400,
+            background: 'rgba(2, 6, 23, 0.92)',
+            backdropFilter: 'blur(10px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+            overflow: 'hidden',
+          }}
+        >
+          {/* Confetes CSS animados */}
+          <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden' }}>
+            {[
+              { left: '8%', bg: '#22c55e', delay: '0s', dur: '2.6s' },
+              { left: '18%', bg: '#38bdf8', delay: '0.25s', dur: '3.1s' },
+              { left: '29%', bg: '#facc15', delay: '0.1s', dur: '2.8s' },
+              { left: '42%', bg: '#a855f7', delay: '0.4s', dur: '2.9s' },
+              { left: '54%', bg: '#22c55e', delay: '0.15s', dur: '2.5s' },
+              { left: '66%', bg: '#fb7185', delay: '0.35s', dur: '3.0s' },
+              { left: '78%', bg: '#38bdf8', delay: '0.05s', dur: '2.7s' },
+              { left: '89%', bg: '#facc15', delay: '0.3s', dur: '2.9s' },
+            ].map((c, i) => (
+              <span
+                key={i}
+                style={{
+                  position: 'absolute',
+                  top: -12,
+                  left: c.left,
+                  width: 10,
+                  height: 16,
+                  borderRadius: 3,
+                  background: c.bg,
+                  animation: `wmsConfettiFall ${c.dur} linear ${c.delay} infinite`,
+                }}
+              />
+            ))}
+          </div>
+
+          <div
+            style={{
+              position: 'relative',
+              width: '100%',
+              maxWidth: 440,
+              background: '#0f172a',
+              border: '2px solid #22c55e',
+              borderRadius: 22,
+              padding: 24,
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              boxShadow: '0 24px 60px rgba(34, 197, 94, 0.28)',
+              animation: 'wmsPopScale 0.45s cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            <div
+              style={{
+                width: 78,
+                height: 78,
+                borderRadius: '50%',
+                margin: '0 auto',
+                background: 'linear-gradient(135deg, #22c55e, #06b6d4)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                boxShadow: '0 0 32px rgba(34,197,94,0.55)',
+              }}
+            >
+              <CheckCircle2 size={44} color="#ffffff" />
+            </div>
+
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 900, color: '#4ade80', letterSpacing: '0.08em' }}>
+                {modalRotaConcluida.codigo} CONCLUÍDA AUTOMATICAMENTE
+              </div>
+              <h2 style={{ margin: '4px 0 4px', fontSize: 22, fontWeight: 900, color: '#ffffff' }}>
+                Todas as entregas finalizadas!
+              </h2>
+              <div style={{ fontSize: 13, color: '#94a3b8' }}>
+                Excelente trabalho! A rota foi encerrada e salva no seu histórico e na Control Tower da central.
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, textAlign: 'left' }}>
+              <div style={{ background: '#111c33', border: '1px solid #1e293b', borderRadius: 12, padding: 11 }}>
+                <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b' }}>INÍCIO → TÉRMINO</div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: '#f8fafc', marginTop: 3 }}>
+                  {fmtHora(modalRotaConcluida.iniciado_em) || '—'} → {fmtHora(modalRotaConcluida.concluido_em) || '—'}
+                </div>
+              </div>
+              <div style={{ background: '#111c33', border: '1px solid #1e293b', borderRadius: 12, padding: 11 }}>
+                <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b' }}>TEMPO DE PERCURSO</div>
+                <div style={{ fontSize: 14, fontWeight: 900, color: '#38bdf8', marginTop: 3 }}>
+                  {formatarDuracaoMin(modalRotaConcluida.duracao_min)}
+                </div>
+              </div>
+              <div style={{ background: '#111c33', border: '1px solid #1e293b', borderRadius: 12, padding: 11 }}>
+                <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b' }}>PARADAS</div>
+                <div style={{ fontSize: 14, fontWeight: 900, color: '#4ade80', marginTop: 3 }}>
+                  {modalRotaConcluida.entregues} entregue(s)
+                  {modalRotaConcluida.recusadas > 0 && (
+                    <span style={{ color: '#fca5a5', fontSize: 12 }}> • {modalRotaConcluida.recusadas} rec.</span>
+                  )}
+                </div>
+              </div>
+              <div style={{ background: '#111c33', border: '1px solid #1e293b', borderRadius: 12, padding: 11 }}>
+                <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b' }}>CARGA TOTAL</div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: '#f8fafc', marginTop: 3 }}>
+                  {modalRotaConcluida.total_caixas} cx • {Number(modalRotaConcluida.total_kg || 0).toFixed(1).replace('.', ',')} kg
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn btn--success"
+                style={{ height: 48, justifyContent: 'center', fontWeight: 900, fontSize: 14.5 }}
+                onClick={() => {
+                  setModalRotaConcluida(null)
+                  navigate('/motorista?hub=1&aba=HISTORICO', { replace: true })
+                }}
+              >
+                <History size={17} /> Ir para o Início &amp; Histórico
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                style={{ justifyContent: 'center' }}
+                onClick={() => {
+                  setModalRotaConcluida(null)
+                  setFiltroParadas('CONCLUIDAS')
+                }}
+              >
+                Revisar Comprovantes desta Rota
+              </button>
+            </div>
           </div>
         </div>
       )}
