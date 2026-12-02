@@ -270,6 +270,7 @@ export function registerCadastrosRoutes(app: FastifyInstance, conn: DbConnection
           especie: String(r.especie || ''),
           saldo_kg: Number(r.saldo_kg || 0),
           qtd_caixas: Number(r.qtd_caixas || 0),
+          saldo_caixas: Number(r.qtd_caixas || 0),
           arvore_vinculos: arvMap.get(String(r.id)) || [],
         }
       })

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
 import type { DbConnection } from './client.js'
 import {
@@ -2055,6 +2056,36 @@ async function backfillCodigosEIndicesUnicos(conn: DbConnection): Promise<void> 
 }
 
 export async function runMigrationsAndSeed(conn: DbConnection): Promise<SeedDefaultsResult> {
+  const schemaFingerprint = crypto
+    .createHash('sha256')
+    .update(SCHEMA_SQL)
+    .update('\n--POST--\n')
+    .update(POST_MIGRATIONS_SQL)
+    .update('\n--SEED-V1--')
+    .digest('hex')
+    .slice(0, 24)
+
+  // Fast-path: em cold starts no Render/Neon quando o schema ja esta 100% aplicado,
+  // evita 2.000 linhas de DDL + 40+ roundtrips sequenciais (reduz boot de ~30s para <1s!)
+  try {
+    const meta = await conn.queryRaw<{ version?: string; payload_json?: SeedDefaultsResult | string | null }>(
+      `SELECT version, payload_json FROM schema_migrations_meta WHERE key = 'wms_bootstrap_v1' LIMIT 1`,
+    )
+    const row = meta[0]
+    if (row?.version === schemaFingerprint && row.payload_json) {
+      const parsed =
+        typeof row.payload_json === 'string'
+          ? (JSON.parse(row.payload_json) as SeedDefaultsResult)
+          : row.payload_json
+      if (parsed?.tenantId && parsed?.empresaId && parsed?.filialIds?.estoque) {
+        console.log(`[WMS-DB] Schema em dia (${schemaFingerprint}) — inicializacao rapida ativada.`)
+        return parsed
+      }
+    }
+  } catch {
+    // Primeiro boot ou tabela schema_migrations_meta ainda nao criada -> executa migracao completa
+  }
+
   await conn.execMulti(SCHEMA_SQL)
   await conn.execMulti(POST_MIGRATIONS_SQL)
   await backfillCodigosEIndicesUnicos(conn)
@@ -2538,7 +2569,7 @@ export async function runMigrationsAndSeed(conn: DbConnection): Promise<SeedDefa
       .onConflictDoNothing()
   }
 
-  return {
+  const result: SeedDefaultsResult = {
     tenantId,
     empresaId,
     filialIds: {
@@ -2547,4 +2578,25 @@ export async function runMigrationsAndSeed(conn: DbConnection): Promise<SeedDefa
       industrializacao: filialInd,
     },
   }
+
+  try {
+    await conn.execMulti(`
+      CREATE TABLE IF NOT EXISTS schema_migrations_meta (
+        key TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        payload_json JSONB,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `)
+    await conn.queryRaw(
+      `INSERT INTO schema_migrations_meta (key, version, payload_json, updated_at)
+       VALUES ('wms_bootstrap_v1', $1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET version = EXCLUDED.version, payload_json = EXCLUDED.payload_json, updated_at = NOW()`,
+      [schemaFingerprint, JSON.stringify(result)],
+    )
+  } catch (err) {
+    console.warn('[WMS-DB] Nao foi possivel salvar fingerprint de migracao:', (err as Error).message)
+  }
+
+  return result
 }

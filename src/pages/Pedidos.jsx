@@ -2467,7 +2467,7 @@ export function Pedidos() {
                               <span style={{ color: temSaldo ? '#4ade80' : '#94a3b8', fontWeight: 700 }}>
                                 {fmtKg(p.saldo_kg)}
                               </span>
-                              <span style={{ color: '#94a3b8', marginLeft: '6px' }}>({p.qtd_caixas} cx)</span>
+                              <span style={{ color: '#94a3b8', marginLeft: '6px' }}>({Number(p.qtd_caixas ?? p.saldo_caixas ?? 0)} cx)</span>
                             </div>
                           </div>
                         )

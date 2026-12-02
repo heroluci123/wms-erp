@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { operadoresQueries } from '../queries/operadores'
 import { useAppStore } from '../store/appStore'
+import { getApiBaseUrl, isApiEnabled } from '../lib/apiClient'
 import { isCliente } from '../utils/permissoes'
 import { listarRotasRecentes, obterRotaAtivaLocal } from '../utils/motoristaPwa'
 
@@ -36,6 +37,8 @@ export function Login() {
   const [mostrarNovaSenha, setMostrarNovaSenha] = useState(false)
   const [salvandoSenha, setSalvandoSenha] = useState(false)
   const [erroTroca, setErroTroca] = useState('')
+  const [servidorStatus, setServidorStatus] = useState(() => (isApiEnabled() ? 'VERIFICANDO' : 'ONLINE')) // VERIFICANDO | ONLINE | ACORDANDO
+  const [loginDemorando, setLoginDemorando] = useState(false)
   const [rotaMotoristaAtiva] = useState(() => {
     const token = obterRotaAtivaLocal()
     if (!token) return null
@@ -43,6 +46,36 @@ export function Login() {
     if (rec && rec.status === 'CONCLUIDO') return null
     return { qr_token: token, codigo: rec?.codigo || 'ROTA ATIVA', titulo: rec?.titulo || 'Retomar entregas em andamento' }
   })
+
+  // Pré-aquece o servidor da nuvem (Render) assim que a tela de login abre, enquanto o usuário digita login/senha
+  useEffect(() => {
+    if (!isApiEnabled()) return undefined
+    let cancelado = false
+    const timerAcordando = setTimeout(() => {
+      if (!cancelado) setServidorStatus('ACORDANDO')
+    }, 2500)
+    fetch(`${getApiBaseUrl()}/api/health`, { method: 'GET', cache: 'no-store' })
+      .then((r) => {
+        if (!cancelado && r.ok) setServidorStatus('ONLINE')
+      })
+      .catch(() => {
+        if (!cancelado) setServidorStatus('ACORDANDO')
+      })
+      .finally(() => clearTimeout(timerAcordando))
+    return () => {
+      cancelado = true
+      clearTimeout(timerAcordando)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!loading) {
+      setLoginDemorando(false)
+      return undefined
+    }
+    const t = setTimeout(() => setLoginDemorando(true), 3000)
+    return () => clearTimeout(t)
+  }, [loading])
 
   useEffect(() => {
     if (operador && operador.deve_trocar_senha === 1) {
@@ -425,8 +458,30 @@ export function Login() {
               }}
             >
               <LogIn size={18} />
-              {loading ? 'Validando credenciais...' : 'Entrar no Sistema'}
+              {loading
+                ? loginDemorando
+                  ? 'Acordando servidor na nuvem... aguarde'
+                  : 'Validando credenciais...'
+                : 'Entrar no Sistema'}
             </button>
+
+            {isApiEnabled() && (servidorStatus === 'ACORDANDO' || loginDemorando) && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: '8px 11px',
+                  borderRadius: 9,
+                  background: 'rgba(245, 158, 11, 0.12)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  color: '#fde68a',
+                  fontSize: 11.5,
+                  textAlign: 'center',
+                  lineHeight: 1.4,
+                }}
+              >
+                O servidor na nuvem estava em hibernação após 15 min sem uso e está inicializando — leva alguns segundos só no 1º acesso.
+              </div>
+            )}
 
             <div
               style={{

@@ -50,7 +50,7 @@ const normBuscaProd = (str) =>
   String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 
 const temSaldoPositivoProd = (p) =>
-  Number(p?.saldo_kg || 0) > 0 || Number(p?.qtd_caixas || 0) > 0
+  Number(p?.saldo_kg || 0) > 0 || Number(p?.qtd_caixas ?? p?.saldo_caixas ?? 0) > 0
 
 function SeletorProdutoInline({
   produtos,
@@ -189,7 +189,7 @@ function SeletorProdutoInline({
                       {fmtKg2(p.saldo_kg || 0)}
                     </strong>
                     <span style={{ color: '#94a3b8', fontSize: 11 }}>
-                      ({Number(p.qtd_caixas || 0)} cx)
+                      ({Number(p.qtd_caixas ?? p.saldo_caixas ?? 0)} cx)
                     </span>
                   </span>
                 ) : (
@@ -218,7 +218,7 @@ const mapPrevistoParaForm = (i, produtos = []) => {
     peso_kg_previsto: peso !== '' ? String(peso) : '',
     qtd_caixas_prevista: unidade === 'CX' && cxs !== '' ? String(cxs) : '',
     saldo_kg: Number(prod?.saldo_kg || 0),
-    saldo_caixas: Number(prod?.qtd_caixas || 0),
+    saldo_caixas: Number(prod?.qtd_caixas ?? prod?.saldo_caixas ?? 0),
     peso_medio_cx: Number(prod?.peso_medio_cx || 0),
   }
 }
@@ -623,7 +623,7 @@ export function Producao() {
             peso_kg_previsto: '',
             qtd_caixas_prevista: '',
             saldo_kg: Number(prod.saldo_kg || 0),
-            saldo_caixas: Number(prod.qtd_caixas || 0),
+            saldo_caixas: Number(prod.qtd_caixas ?? prod.saldo_caixas ?? 0),
             peso_medio_cx: Number(prod.peso_medio_cx || 0),
           },
         ],

@@ -296,6 +296,24 @@ test('WMS Parte 2B: OP Producao (FEFO, Lock Concorrente FOR UPDATE, Auto-Arvore 
       },
     })
 
+    // Validar /api/ops/produtos-saldo (deve retornar qtd_caixas, saldo_caixas, saldo_kg e peso_medio_cx reais!)
+    const saldoOpRes = await app.inject({
+      method: 'GET',
+      url: '/api/ops/produtos-saldo',
+      headers,
+    })
+    assert.equal(saldoOpRes.statusCode, 200)
+    const mpSaldo = (saldoOpRes.json().data as Array<any>).find((x) => x.id === mpId)
+    assert.ok(mpSaldo, 'MP deve aparecer em /api/ops/produtos-saldo')
+    assert.equal(mpSaldo.qtd_caixas, 2)
+    assert.equal(mpSaldo.saldo_caixas, 2)
+    assert.equal(mpSaldo.saldo_kg, 45)
+    assert.equal(mpSaldo.peso_medio_cx, 22.5)
+
+    // Validar fast-path da migracao (2a execucao deve retornar instantaneamente do schema_migrations_meta)
+    const fastSeed = await runMigrationsAndSeed(conn)
+    assert.ok(fastSeed.tenantId)
+
     // Criar OP com previsao de ENTRADA e SAIDA
     const opRes = await app.inject({
       method: 'POST',

@@ -122,13 +122,17 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
         .select({
           id: produtos.id,
           codigo: produtos.codigo,
+          ean: produtos.ean,
           descricao: produtos.descricao,
           unidade: produtos.unidade,
           grupo: produtos.grupo,
           tipo_produto: produtos.tipoProduto,
           classificacao: produtos.classificacao,
+          peso_padrao_cx: produtos.pesoPadraoCx,
+          qtd_caixas: sql<number>`COUNT(${estoqueCaixas.id})::int`,
           saldo_caixas: sql<number>`COUNT(${estoqueCaixas.id})::int`,
-          saldo_kg: sql<string>`COALESCE(SUM(${estoqueCaixas.pesoKg}), 0)`,
+          saldo_kg: sql<string>`COALESCE(ROUND(SUM(${estoqueCaixas.pesoKg}), 3), 0)`,
+          peso_medio_cx: sql<string>`COALESCE(ROUND(AVG(${estoqueCaixas.pesoKg}), 4), ${produtos.pesoPadraoCx}, 0)`,
         })
         .from(produtos)
         .leftJoin(
@@ -145,7 +149,19 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
         .orderBy(produtos.descricao)
 
       return {
-        data: rows.map((r) => ({ ...r, saldo_kg: toNum(r.saldo_kg, 0) })),
+        data: rows.map((r) => {
+          const cx = Number(r.qtd_caixas ?? r.saldo_caixas ?? 0)
+          const kg = toNum(r.saldo_kg, 0)
+          const media = toNum(r.peso_medio_cx, 0) || (cx > 0 && kg > 0 ? Number((kg / cx).toFixed(4)) : 0)
+          return {
+            ...r,
+            qtd_caixas: cx,
+            saldo_caixas: cx,
+            saldo_kg: kg,
+            peso_padrao_cx: r.peso_padrao_cx != null ? toNum(r.peso_padrao_cx, 0) : null,
+            peso_medio_cx: media,
+          }
+        }),
       }
     },
   )

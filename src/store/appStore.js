@@ -3,10 +3,16 @@ import { create } from 'zustand'
 const STORAGE_KEY = 'wmsphere_auth_session_v2'
 const FILIAL_KEY = 'wmsphere_filial_ativa_v1'
 
+function getAuthStorage() {
+  if (typeof window === 'undefined') return null
+  return window.localStorage || window.sessionStorage || null
+}
+
 function lerFilialSalva() {
   try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return ''
-    return window.sessionStorage.getItem(FILIAL_KEY) || ''
+    const ls = getAuthStorage()
+    if (!ls) return ''
+    return ls.getItem(FILIAL_KEY) || window.sessionStorage?.getItem(FILIAL_KEY) || ''
   } catch {
     return ''
   }
@@ -14,16 +20,22 @@ function lerFilialSalva() {
 
 function salvarFilialStorage(filialId) {
   try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return
-    if (filialId) window.sessionStorage.setItem(FILIAL_KEY, String(filialId))
-    else window.sessionStorage.removeItem(FILIAL_KEY)
+    const ls = getAuthStorage()
+    if (ls) {
+      if (filialId) ls.setItem(FILIAL_KEY, String(filialId))
+      else ls.removeItem(FILIAL_KEY)
+    }
+    if (window.sessionStorage) {
+      if (filialId) window.sessionStorage.setItem(FILIAL_KEY, String(filialId))
+      else window.sessionStorage.removeItem(FILIAL_KEY)
+    }
   } catch { /* ignore */ }
 }
 
 function lerSessaoSalva() {
   try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return { operador: null, sessionToken: null }
-    const raw = window.sessionStorage.getItem(STORAGE_KEY)
+    const ls = getAuthStorage()
+    const raw = ls?.getItem(STORAGE_KEY) || window.sessionStorage?.getItem(STORAGE_KEY)
     if (!raw) return { operador: null, sessionToken: null }
     const parsed = JSON.parse(raw)
     if (!parsed?.operador || !parsed?.sessionToken) return { operador: null, sessionToken: null }
@@ -35,11 +47,15 @@ function lerSessaoSalva() {
 
 function salvarSessaoStorage(operador, sessionToken) {
   try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return
-    if (operador && sessionToken) {
-      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ operador, sessionToken }))
-    } else {
-      window.sessionStorage.removeItem(STORAGE_KEY)
+    const ls = getAuthStorage()
+    const payload = operador && sessionToken ? JSON.stringify({ operador, sessionToken }) : null
+    if (ls) {
+      if (payload) ls.setItem(STORAGE_KEY, payload)
+      else ls.removeItem(STORAGE_KEY)
+    }
+    if (window.sessionStorage) {
+      if (payload) window.sessionStorage.setItem(STORAGE_KEY, payload)
+      else window.sessionStorage.removeItem(STORAGE_KEY)
     }
   } catch { /* ignore storage errors */ }
 }

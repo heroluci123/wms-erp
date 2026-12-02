@@ -96,21 +96,23 @@ export function registerAuthRoutes(app: FastifyInstance, conn: DbConnection) {
     }
 
     const sessionToken = gerarTokenSessao()
-    await conn.db.insert(sessoesUsuarios).values({
-      id: uuidv7(),
-      tenantId: row.tenantId,
-      operadorId: row.id,
-      token: sessionToken,
-      deviceInfo: deviceInfo || 'web',
-      ativo: 1,
-    })
+    // Executa gravacao da sessao, atualizacao de ultimo acesso e carregamento de filiais/tenant em PARALELO (reduz latencia de login na nuvem)
+    const [, , contextoRaw] = await Promise.all([
+      conn.db.insert(sessoesUsuarios).values({
+        id: uuidv7(),
+        tenantId: row.tenantId,
+        operadorId: row.id,
+        token: sessionToken,
+        deviceInfo: deviceInfo || 'web',
+        ativo: 1,
+      }),
+      conn.db
+        .update(operadores)
+        .set({ ultimoAcesso: sql`NOW()` })
+        .where(eq(operadores.id, row.id)),
+      carregarContextoTenant(row.tenantId, row.empresaId),
+    ])
 
-    await conn.db
-      .update(operadores)
-      .set({ ultimoAcesso: sql`NOW()` })
-      .where(eq(operadores.id, row.id))
-
-    const contextoRaw = await carregarContextoTenant(row.tenantId, row.empresaId)
     const permitidasOp = Array.isArray(row.filiaisPermitidasJson)
       ? row.filiaisPermitidasJson.map((x) => String(x)).filter(Boolean)
       : []
@@ -140,14 +142,15 @@ export function registerAuthRoutes(app: FastifyInstance, conn: DbConnection) {
       { expiresIn: '12h' }
     )
 
-    await registrarAuditoria(conn, {
+    // Auditoria em segundo plano para nao atrasar a resposta do login
+    void registrarAuditoria(conn, {
       tenantId: row.tenantId,
       targetUserId: row.id,
       targetUserNome: row.nome,
       acao: 'LOGIN',
       detalhesDepois: { login: opFmt.login, nivel: opFmt.nivel, setor: opFmt.setor },
       executor: opFmt,
-    })
+    }).catch(() => {})
 
     return {
       success: true,
