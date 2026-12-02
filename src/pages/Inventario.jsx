@@ -608,7 +608,7 @@ export function Inventario() {
                       <div className="text-sm text-warning mb-8">Já existe uma carga inicial em andamento.</div>
                       {cargasPendentes.map(inv => (
                         <button key={inv.id} className="btn btn--primary w-full mb-8" onClick={() => navigate(`/inventario/conciliacao/${inv.id}`)}>
-                          Continuar Carga Inicial #{inv.id} <ChevronRight size={16}/>
+                          Continuar Carga Inicial {inventariosQueries.formatarCodigoInventario(inv)} <ChevronRight size={16}/>
                         </button>
                       ))}
                     </div>
@@ -646,7 +646,7 @@ function TabelaInventarios({ inventarios, onCancelar, navigate }) {
       <div className="table-toolbar"><h2 className="table-title">Histórico e Conciliação</h2></div>
       <table>
         <thead><tr>
-          <th>ID</th><th>Nome/Filtro</th><th>Tipo</th><th>Ciclo</th><th>Status</th>
+          <th>Código</th><th>Nome/Filtro</th><th>Tipo</th><th>Ciclo</th><th>Status</th>
           <th style={{ textAlign: 'center' }}>Pend / OK / Div</th>
           <th>Criado em</th>
           <th style={{ textAlign: 'right' }}>Ações</th>
@@ -657,7 +657,7 @@ function TabelaInventarios({ inventarios, onCancelar, navigate }) {
           ) : (
             inventarios.map(inv => (
               <tr key={inv.id}>
-                <td className="td-mono">#{inv.id}</td>
+                <td className="td-mono font-bold">{inventariosQueries.formatarCodigoInventario(inv)}</td>
                 <td style={{ fontWeight: 600 }}>
                   {inv.nome || `${inv.tipo_filtro}: ${inv.identificador_filtro}`}
                 </td>

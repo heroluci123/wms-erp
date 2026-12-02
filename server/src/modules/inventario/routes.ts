@@ -39,6 +39,27 @@ const PERM_INV_READ = [
 export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnection): void {
   const { requirePermission } = createAuthMiddleware(app, conn)
 
+  async function gerarProximoCodigoInventario(
+    dbOrTx: Pick<DbConnection['db'], 'select'>,
+    tenantId: string,
+  ): Promise<string> {
+    const existing = await dbOrTx
+      .select({ codigo: inventarios.codigo, legacyId: inventarios.legacyId })
+      .from(inventarios)
+      .where(eq(inventarios.tenantId, tenantId))
+    let maxNum = 0
+    for (const r of existing) {
+      const m = String(r.codigo || '').trim().toUpperCase().match(/^INV-(\d+)$/)
+      if (m) {
+        const n = Number(m[1])
+        if (n > maxNum) maxNum = n
+      } else if (r.legacyId && Number(r.legacyId) > maxNum) {
+        maxNum = Number(r.legacyId)
+      }
+    }
+    return `INV-${String(maxNum + 1).padStart(4, '0')}`
+  }
+
   // ── BLOQUEIOS DE ENDEREÇO ──────────────────────────────────────────────────
   app.get(
     '/api/inventario/bloqueados',
@@ -316,6 +337,8 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
       const rows = await conn.db
         .select({
           id: inventarios.id,
+          codigo: inventarios.codigo,
+          legacy_id: inventarios.legacyId,
           tipo_filtro: inventarios.tipoFiltro,
           identificador_filtro: inventarios.identificadorFiltro,
           nome: inventarios.nome,
@@ -385,15 +408,17 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
         if (locRows.length === 0) throw new HttpError(400, 'Cadastre endereços antes de iniciar a carga inicial.')
 
         const invId = uuidv7()
+        const codigoInv = await gerarProximoCodigoInventario(conn.db, ctx.tenantId)
         await conn.db.insert(inventarios).values({
           id: invId,
           tenantId: ctx.tenantId,
           filialId: ctx.filialId,
+          codigo: codigoInv,
           nome: body.nome?.trim() || 'Carga Inicial do Sistema',
           tipo: 'CargaInicial',
           status: 'Em Contagem',
         })
-        return reply.code(201).send({ success: true, inventario_id: invId, total_locais: locRows.length })
+        return reply.code(201).send({ success: true, inventario_id: invId, codigo: codigoInv, total_locais: locRows.length })
       }
 
       if (tipo === 'Geral') {
@@ -401,12 +426,14 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
         const zonas = Array.isArray(body.zonas) ? body.zonas : []
         if (zonas.length === 0) throw new HttpError(400, 'Informe ao menos uma zona para inventário geral.')
 
-        const invId = await conn.db.transaction(async (tx) => {
+        const resGeral = await conn.db.transaction(async (tx) => {
           const id = uuidv7()
+          const codigoInv = await gerarProximoCodigoInventario(tx, ctx.tenantId)
           await tx.insert(inventarios).values({
             id,
             tenantId: ctx.tenantId,
             filialId: ctx.filialId,
+            codigo: codigoInv,
             nome,
             tipo: 'Geral',
             status: 'Em Contagem',
@@ -540,10 +567,10 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
               await tx.insert(inventarioItens).values(itensZona)
             }
           }
-          return id
+          return { id, codigo: codigoInv }
         })
 
-        return reply.code(201).send({ success: true, inventario_id: invId })
+        return reply.code(201).send({ success: true, inventario_id: resGeral.id, codigo: resGeral.codigo })
       }
 
       // Cíclico (Curva ou Rua)
@@ -579,10 +606,12 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
           .limit(1)
 
         const invId = uuidv7()
+        const codigoInv = await gerarProximoCodigoInventario(tx, ctx.tenantId)
         await tx.insert(inventarios).values({
           id: invId,
           tenantId: ctx.tenantId,
           filialId: ctx.filialId,
+          codigo: codigoInv,
           tipoFiltro,
           identificadorFiltro: identFiltro,
           nome: body.nome?.trim() || `${tipoFiltro} ${identFiltro}`,
@@ -795,7 +824,7 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
           .set({ status: 'Em Contagem' })
           .where(eq(inventarios.id, invId))
 
-        return { inventario_id: invId, total_itens: saldos.length }
+        return { inventario_id: invId, codigo: codigoInv, total_itens: saldos.length }
       })
 
       return reply.code(201).send({ success: true, ...resInv })
@@ -809,7 +838,19 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
       const ctx = req.authCtx!
       const id = parseUuidOrBadRequest((req.params as { id: string }).id, 'inventario_id')
       const [inv] = await conn.db
-        .select()
+        .select({
+          id: inventarios.id,
+          codigo: inventarios.codigo,
+          legacy_id: inventarios.legacyId,
+          tipo_filtro: inventarios.tipoFiltro,
+          identificador_filtro: inventarios.identificadorFiltro,
+          nome: inventarios.nome,
+          tipo: inventarios.tipo,
+          ciclo_id: inventarios.cicloId,
+          status: inventarios.status,
+          data_criacao: inventarios.dataCriacao,
+          data_finalizacao: inventarios.dataFinalizacao,
+        })
         .from(inventarios)
         .where(and(eq(inventarios.id, id), eq(inventarios.tenantId, ctx.tenantId)))
         .limit(1)
@@ -1305,6 +1346,308 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
 
     return { success: true }
   })
+
+  // ── COMPLEMENTO DE CONTAGEM POR BIPAGEM (CAIXA ENCONTRADA ANTES DE APLICAR AJUSTES) ──
+  app.post(
+    '/api/inventario/:id/bipar-complemento',
+    { preHandler: requirePermission(['inventario_coletor', 'inventario_gestao', 'inventario_divergencias']) },
+    async (req) => {
+      const ctx = req.authCtx!
+      const invId = parseUuidOrBadRequest((req.params as { id: string }).id, 'inventario_id')
+      const body = (req.body || {}) as { ean_caixa?: string; endereco?: string }
+      const eanRaw = String(body.ean_caixa || '').trim()
+      const enderecoFiltro = String(body.endereco || '').trim().toUpperCase()
+
+      if (!eanRaw) {
+        throw new HttpError(400, 'Bipe a etiqueta da caixa encontrada para incluir no inventário.')
+      }
+      const eanNorm = eanRaw.replace(/^0+/, '') || eanRaw
+
+      return conn.db.transaction(async (tx) => {
+        const [inv] = await tx
+          .select()
+          .from(inventarios)
+          .where(and(eq(inventarios.id, invId), eq(inventarios.tenantId, ctx.tenantId)))
+          .limit(1)
+        if (!inv) throw new HttpError(404, 'Inventário não encontrado.')
+        if (['Finalizado OK', 'Cancelado'].includes(inv.status)) {
+          throw new HttpError(409, 'Este inventário já foi finalizado/cancelado e não aceita novas bipagens.')
+        }
+
+        // Bloqueia digitação de código interno curto de produto (exige etiqueta real da caixa!)
+        const [prodCodMatch] = await tx
+          .select({ id: produtos.id, codigo: produtos.codigo, descricao: produtos.descricao })
+          .from(produtos)
+          .where(and(eq(produtos.tenantId, ctx.tenantId), eq(produtos.codigo, eanRaw)))
+          .limit(1)
+        if (prodCodMatch) {
+          throw new HttpError(
+            400,
+            `Não é permitido digitar o código interno (${prodCodMatch.codigo}). Bipe a etiqueta EAN/SSCC da caixa!`,
+          )
+        }
+
+        // 1. Procura a caixa diretamente nos itens deste inventário pelo EAN/SSCC (com normalização de zeros)
+        const itensMatch = await tx
+          .select({
+            item: inventarioItens,
+            produtoCodigo: produtos.codigo,
+            produtoDescricao: produtos.descricao,
+          })
+          .from(inventarioItens)
+          .innerJoin(produtos, eq(produtos.id, inventarioItens.produtoId))
+          .where(
+            and(
+              eq(inventarioItens.inventarioId, invId),
+              eq(inventarioItens.tenantId, ctx.tenantId),
+              sql`LTRIM(COALESCE(${inventarioItens.eanCaixa}, ''), '0') = ${eanNorm}`,
+            ),
+          )
+          .limit(1)
+
+        const recalcularStatusInv = async () => {
+          const [pend] = await tx
+            .select({ cnt: sql<number>`COUNT(*)::int` })
+            .from(inventarioItens)
+            .where(
+              and(
+                eq(inventarioItens.inventarioId, invId),
+                sql`${inventarioItens.statusItem} IN ('Pendente', '2ª Contagem', '3ª Contagem')`,
+              ),
+            )
+          const [div] = await tx
+            .select({ cnt: sql<number>`COUNT(*)::int` })
+            .from(inventarioItens)
+            .where(and(eq(inventarioItens.inventarioId, invId), eq(inventarioItens.statusItem, 'Aguardando Ajuste')))
+          const pendCnt = Number(pend?.cnt || 0)
+          const divCnt = Number(div?.cnt || 0)
+          let novoStatus = inv.status
+          if (pendCnt === 0) {
+            novoStatus = divCnt > 0 ? 'Aguardando Ajuste' : 'Finalizado OK'
+            await tx
+              .update(inventarios)
+              .set({
+                status: novoStatus,
+                dataFinalizacao: novoStatus === 'Finalizado OK' ? new Date() : null,
+              })
+              .where(eq(inventarios.id, invId))
+          }
+          return { pendCnt, divCnt, novoStatus }
+        }
+
+        if (itensMatch[0]) {
+          const { item, produtoCodigo, produtoDescricao } = itensMatch[0]
+          const sistCx = toNum(item.qtdSistemaCaixas, 0)
+          const contCx = toNum(item.qtdContadaCaixas, 0)
+
+          if (item.statusItem === 'OK' || (sistCx === 0 && contCx >= 1)) {
+            throw new HttpError(409, `A caixa ${item.eanCaixa || eanRaw} (${produtoDescricao}) já foi bipada neste inventário!`)
+          }
+
+          if (enderecoFiltro && item.endereco.toUpperCase() !== enderecoFiltro) {
+            throw new HttpError(
+              409,
+              `A caixa ${item.eanCaixa || eanRaw} pertence ao endereço ${item.endereco} neste inventário (você selecionou ${enderecoFiltro}).`,
+            )
+          }
+
+          const novaQtdCx = sistCx > 0 ? sistCx : 1
+          const novoKg = toNum(item.qtdSistemaKg, 0) > 0 ? toNum(item.qtdSistemaKg, 0) : toNum(item.qtdContadaKg, 0)
+          const now = new Date()
+
+          await tx
+            .update(inventarioItens)
+            .set({
+              qtdContadaCaixas: String(novaQtdCx),
+              qtdContadaKg: toDec(novoKg, 3),
+              validadeContada: item.validadeContada || item.validade,
+              statusItem: 'OK',
+              dataContagem: now,
+            })
+            .where(eq(inventarioItens.id, item.id))
+
+          const { pendCnt, divCnt, novoStatus } = await recalcularStatusInv()
+          const fechadoOk = novoStatus === 'Finalizado OK'
+
+          return {
+            success: true,
+            acao: 'FALTA_ENCONTRADA',
+            mensagem: fechadoOk
+              ? `Caixa ${item.eanCaixa} (${produtoDescricao}) encontrada em ${item.endereco}! Inventário fechou 100% OK sem divergências.`
+              : `Caixa ${item.eanCaixa} (${produtoDescricao}) incluída em ${item.endereco} como OK! Restam ${divCnt} divergência(s).`,
+            item: {
+              id: item.id,
+              ean_caixa: item.eanCaixa,
+              endereco: item.endereco,
+              produto_codigo: produtoCodigo,
+              produto_descricao: produtoDescricao,
+              peso_kg: novoKg,
+              status_item: 'OK',
+            },
+            inventario_status: novoStatus,
+            divergentes_restantes: divCnt,
+            pendentes_restantes: pendCnt,
+            finalizado_ok: fechadoOk,
+          }
+        }
+
+        // 2. Não estava na lista de faltas por EAN: procura a caixa real em estoque_caixas
+        const [cxReal] = await tx
+          .select({
+            id: estoqueCaixas.id,
+            eanCaixa: estoqueCaixas.eanCaixa,
+            produtoId: estoqueCaixas.produtoId,
+            endereco: estoqueCaixas.endereco,
+            lote: estoqueCaixas.lote,
+            validade: estoqueCaixas.validade,
+            pesoKg: estoqueCaixas.pesoKg,
+            pesoBrutoKg: estoqueCaixas.pesoBrutoKg,
+            taraId: estoqueCaixas.taraId,
+            taraKg: estoqueCaixas.taraKg,
+            dataProducao: estoqueCaixas.dataProducao,
+            qtdPecas: estoqueCaixas.qtdPecas,
+            status: estoqueCaixas.status,
+            produtoCodigo: produtos.codigo,
+            produtoDescricao: produtos.descricao,
+          })
+          .from(estoqueCaixas)
+          .innerJoin(produtos, eq(produtos.id, estoqueCaixas.produtoId))
+          .where(
+            and(
+              eq(estoqueCaixas.tenantId, ctx.tenantId),
+              sql`LTRIM(COALESCE(${estoqueCaixas.eanCaixa}, ''), '0') = ${eanNorm}`,
+            ),
+          )
+          .limit(1)
+
+        if (!cxReal) {
+          throw new HttpError(
+            404,
+            `Caixa "${eanRaw}" não encontrada nas faltas deste inventário nem cadastrada no estoque. Confira a etiqueta bipada.`,
+          )
+        }
+
+        // Determina o endereço-alvo dentro deste inventário
+        const enderecosInvRows = await tx
+          .selectDistinct({ endereco: inventarioItens.endereco })
+          .from(inventarioItens)
+          .where(eq(inventarioItens.inventarioId, invId))
+        const enderecosInv = enderecosInvRows.map((e) => e.endereco)
+
+        const endCaixa = String(cxReal.endereco || '').trim()
+        const enderecoAlvo =
+          enderecoFiltro ||
+          (endCaixa && enderecosInv.includes(endCaixa) ? endCaixa : enderecosInv.length === 1 ? enderecosInv[0] : '')
+
+        if (!enderecoAlvo) {
+          throw new HttpError(
+            400,
+            `Selecione o endereço do inventário onde a caixa ${cxReal.eanCaixa} foi encontrada antes de bipar.`,
+          )
+        }
+
+        // Se existir item legado agregado (ean_caixa IS NULL) para este produto+endereço com falta, soma nele!
+        const [agregado] = await tx
+          .select()
+          .from(inventarioItens)
+          .where(
+            and(
+              eq(inventarioItens.inventarioId, invId),
+              eq(inventarioItens.endereco, enderecoAlvo),
+              eq(inventarioItens.produtoId, cxReal.produtoId),
+              sql`${inventarioItens.eanCaixa} IS NULL`,
+              sql`COALESCE(${inventarioItens.qtdContadaCaixas}, 0) < ${inventarioItens.qtdSistemaCaixas}`,
+            ),
+          )
+          .limit(1)
+
+        const pesoCx = toNum(cxReal.pesoKg, 0)
+        if (agregado) {
+          const proxCx = toNum(agregado.qtdContadaCaixas, 0) + 1
+          const proxKg = toNum(agregado.qtdContadaKg, 0) + pesoCx
+          const sistCx = toNum(agregado.qtdSistemaCaixas, 0)
+          const stItem = Math.abs(proxCx - sistCx) < 0.001 ? 'OK' : 'Aguardando Ajuste'
+          await tx
+            .update(inventarioItens)
+            .set({
+              qtdContadaCaixas: String(proxCx),
+              qtdContadaKg: toDec(proxKg, 3),
+              statusItem: stItem,
+              dataContagem: new Date(),
+            })
+            .where(eq(inventarioItens.id, agregado.id))
+          const { pendCnt, divCnt, novoStatus } = await recalcularStatusInv()
+          return {
+            success: true,
+            acao: 'FALTA_ENCONTRADA',
+            mensagem: `Caixa ${cxReal.eanCaixa} (${cxReal.produtoDescricao}) somada na contagem de ${enderecoAlvo} (${proxCx}/${sistCx} cx).`,
+            item: {
+              id: agregado.id,
+              ean_caixa: cxReal.eanCaixa,
+              endereco: enderecoAlvo,
+              produto_codigo: cxReal.produtoCodigo,
+              produto_descricao: cxReal.produtoDescricao,
+              peso_kg: pesoCx,
+              status_item: stItem,
+            },
+            inventario_status: novoStatus,
+            divergentes_restantes: divCnt,
+            pendentes_restantes: pendCnt,
+            finalizado_ok: novoStatus === 'Finalizado OK',
+          }
+        }
+
+        // Caso contrário, registra como sobra bipada neste endereço (ex.: caixa que no sistema estava em outro endereço ou saída)
+        const novoItemId = uuidv7()
+        await tx.insert(inventarioItens).values({
+          id: novoItemId,
+          tenantId: ctx.tenantId,
+          inventarioId: invId,
+          eanCaixa: cxReal.eanCaixa,
+          endereco: enderecoAlvo,
+          produtoId: cxReal.produtoId,
+          lote: cxReal.lote || '',
+          validade: null,
+          validadeContada: cxReal.validade || null,
+          dataProducaoContada: cxReal.dataProducao || null,
+          taraId: cxReal.taraId || null,
+          taraKg: toDec(toNum(cxReal.taraKg, 0), 3),
+          pesoBrutoContadoKg: cxReal.pesoBrutoKg != null ? toDec(toNum(cxReal.pesoBrutoKg, 0), 3) : null,
+          qtdPecasContada: cxReal.qtdPecas ?? null,
+          qtdSistemaCaixas: '0',
+          qtdSistemaKg: '0.000',
+          qtdContadaCaixas: '1',
+          qtdContadaKg: toDec(pesoCx, 3),
+          statusItem: 'Aguardando Ajuste',
+          dataContagem: new Date(),
+        })
+
+        const { pendCnt, divCnt, novoStatus } = await recalcularStatusInv()
+        const origemTxt =
+          cxReal.endereco && cxReal.endereco !== enderecoAlvo
+            ? ` (no sistema estava em ${cxReal.endereco} • ${cxReal.status})`
+            : ''
+        return {
+          success: true,
+          acao: 'SOBRA_BIPADA',
+          mensagem: `Caixa extra ${cxReal.eanCaixa} (${cxReal.produtoDescricao}) incluída em ${enderecoAlvo} para conciliação${origemTxt}.`,
+          item: {
+            id: novoItemId,
+            ean_caixa: cxReal.eanCaixa,
+            endereco: enderecoAlvo,
+            produto_codigo: cxReal.produtoCodigo,
+            produto_descricao: cxReal.produtoDescricao,
+            peso_kg: pesoCx,
+            status_item: 'Aguardando Ajuste',
+          },
+          inventario_status: novoStatus,
+          divergentes_restantes: divCnt,
+          pendentes_restantes: pendCnt,
+          finalizado_ok: false,
+        }
+      })
+    },
+  )
 
   app.post(
     '/api/inventario/item/:itemId/validar-sem-ajuste',

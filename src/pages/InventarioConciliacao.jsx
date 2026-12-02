@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, RefreshCcw, CheckCircle, AlertTriangle, X, Layers, ChevronDown, ChevronRight, MapPin, Filter } from 'lucide-react'
+import { ArrowLeft, RefreshCcw, CheckCircle, AlertTriangle, X, Layers, ChevronDown, ChevronRight, MapPin, Filter, ScanLine } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { temPermissao } from '../utils/permissoes'
 import { StatusItemBadge, InventarioStatusBadge } from '../components/shared/Badge'
@@ -20,6 +20,13 @@ export function InventarioConciliacao() {
   const [confirmarAjuste, setConfirmarAjuste] = useState(false)
   const [itemParaValidar, setItemParaValidar] = useState(null)
   const [loadingValidar, setLoadingValidar] = useState(false)
+
+  // Scanner de complemento (bipar caixa encontrada antes de aplicar ajustes)
+  const [eanComplemento, setEanComplemento] = useState('')
+  const [enderecoComplemento, setEnderecoComplemento] = useState('')
+  const [bipandoComplemento, setBipandoComplemento] = useState(false)
+  const [feedbackComplemento, setFeedbackComplemento] = useState(null) // { tipo: 'ok'|'warn'|'err', msg }
+  const inputCompRef = useRef(null)
 
   // Controle de sanfona por endereço
   const [expandidos, setExpandidos] = useState({}) // { [endereco]: boolean }
@@ -130,6 +137,45 @@ export function InventarioConciliacao() {
     finally { setLoadingValidar(false) }
   }
 
+  const handleBiparComplemento = async (e) => {
+    e.preventDefault()
+    const codigo = String(eanComplemento || '').trim()
+    if (!codigo || bipandoComplemento) return
+    setBipandoComplemento(true)
+    setFeedbackComplemento(null)
+    try {
+      const invId = /^\d+$/.test(String(id)) ? Number(id) : id
+      const res = await inventariosQueries.biparComplemento({
+        inventario_id: invId,
+        ean_caixa: codigo,
+        endereco: enderecoComplemento || '',
+      })
+      if (!res?.success) {
+        const msg = res?.error || 'Não foi possível incluir a caixa bipada.'
+        setFeedbackComplemento({ tipo: 'err', msg })
+        toastError('Bipagem Recusada', msg)
+      } else {
+        setFeedbackComplemento({
+          tipo: res.acao === 'SOBRA_BIPADA' ? 'warn' : 'ok',
+          msg: res.mensagem,
+        })
+        toastSuccess(
+          res.finalizado_ok ? 'Inventário 100% OK!' : 'Caixa Incluída!',
+          res.mensagem,
+        )
+        await carregar()
+      }
+    } catch (err) {
+      const msg = err?.message || 'Erro ao processar bipagem.'
+      setFeedbackComplemento({ tipo: 'err', msg })
+      toastError('Erro', msg)
+    } finally {
+      setEanComplemento('')
+      setBipandoComplemento(false)
+      setTimeout(() => inputCompRef.current?.focus(), 60)
+    }
+  }
+
   const toggleExpandir = (endereco) => {
     setExpandidos(prev => ({ ...prev, [endereco]: !prev[endereco] }))
   }
@@ -214,7 +260,7 @@ export function InventarioConciliacao() {
           <div>
             <h1 className="page-header__title">{titulo}</h1>
             <p className="page-header__subtitle">
-              Inventário #{inventario.id}
+              Inventário <strong>{inventariosQueries.formatarCodigoInventario(inventario)}</strong>
               {inventario.ciclo_nome && <span className="text-muted"> · Ciclo: {inventario.ciclo_nome}</span>}
               {isCargaInicial && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, color: 'var(--warning)', padding: '2px 8px', background: 'var(--warning-muted)', borderRadius: 99 }}>CARGA INICIAL</span>}
             </p>
@@ -296,6 +342,94 @@ export function InventarioConciliacao() {
           </div>
         </div>
       </div>
+
+      {/* ── Scanner: Bipar Caixa Encontrada (Antes de Aplicar Ajustes) ─────── */}
+      {!isClosed && !isCargaInicial && (
+        <div
+          className="card mb-16"
+          style={{
+            borderColor: totalDivergentes > 0 ? 'rgba(56, 189, 248, 0.55)' : 'var(--border)',
+            borderWidth: totalDivergentes > 0 ? 1.5 : 1,
+            borderStyle: 'solid',
+            background: totalDivergentes > 0 ? 'rgba(14, 165, 233, 0.06)' : undefined,
+          }}
+        >
+          <div className="flex items-center justify-between flex-wrap gap-8 mb-8">
+            <div className="flex items-center gap-8">
+              <ScanLine size={18} style={{ color: '#38bdf8' }} />
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 14 }}>
+                  Encontrou caixa faltante? Inclua neste inventário bipando a etiqueta
+                </div>
+                <div className="text-xs text-muted">
+                  Antes de aplicar ajustes, passe o leitor na etiqueta EAN/SSCC da caixa encontrada — o sistema confere o código e atualiza o IRA automaticamente.
+                </div>
+              </div>
+            </div>
+            {todosEnderecos.length > 1 && (
+              <select
+                className="form-input"
+                style={{ width: 210, height: 36, fontSize: 12.5 }}
+                value={enderecoComplemento}
+                onChange={(e) => setEnderecoComplemento(e.target.value)}
+                title="Endereço (opcional — detectado automaticamente para caixas em falta)"
+              >
+                <option value="">Detectar endereço pela etiqueta</option>
+                {todosEnderecos.map((end) => (
+                  <option key={end} value={end}>Endereço: {end}</option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <form onSubmit={handleBiparComplemento} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input
+              ref={inputCompRef}
+              type="text"
+              className="form-input font-mono"
+              style={{ flex: 1, height: 42, fontSize: 14, fontWeight: 700 }}
+              placeholder="Clique aqui e bipe a etiqueta EAN/SSCC da caixa encontrada (Enter)..."
+              value={eanComplemento}
+              onChange={(e) => setEanComplemento(e.target.value)}
+              disabled={bipandoComplemento}
+              autoComplete="off"
+            />
+          </form>
+
+          {feedbackComplemento && (
+            <div
+              style={{
+                marginTop: 10,
+                padding: '9px 12px',
+                borderRadius: 8,
+                fontSize: 12.5,
+                fontWeight: 600,
+                background:
+                  feedbackComplemento.tipo === 'ok'
+                    ? 'rgba(34, 197, 94, 0.14)'
+                    : feedbackComplemento.tipo === 'warn'
+                      ? 'rgba(245, 158, 11, 0.14)'
+                      : 'rgba(239, 68, 68, 0.14)',
+                border: `1px solid ${
+                  feedbackComplemento.tipo === 'ok'
+                    ? 'rgba(34, 197, 94, 0.45)'
+                    : feedbackComplemento.tipo === 'warn'
+                      ? 'rgba(245, 158, 11, 0.45)'
+                      : 'rgba(239, 68, 68, 0.45)'
+                }`,
+                color:
+                  feedbackComplemento.tipo === 'ok'
+                    ? '#86efac'
+                    : feedbackComplemento.tipo === 'warn'
+                      ? '#fde68a'
+                      : '#fca5a5',
+              }}
+            >
+              {feedbackComplemento.msg}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ── Zonas (Wall-to-Wall) ────────────────────────────────────────────── */}
       {zonas.length > 0 && (

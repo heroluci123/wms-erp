@@ -2000,6 +2000,8 @@ UPDATE clientes
    SET nao_faturar = 1
  WHERE UPPER(razao_social) LIKE '%BEEF CONTAINER%'
    AND nao_faturar_definido_manual = 0;
+
+ALTER TABLE inventarios ADD COLUMN IF NOT EXISTS codigo TEXT;
 `
 
 export interface SeedDefaultsResult {
@@ -2052,6 +2054,36 @@ async function backfillCodigosEIndicesUnicos(conn: DbConnection): Promise<void> 
     }
 
     await conn.execMulti(`CREATE UNIQUE INDEX IF NOT EXISTS ${tb.idx} ON ${tb.nome}(tenant_id, codigo);`)
+  }
+
+  // Backfill de codigo sequencial amigavel nos inventarios (INV-0001, INV-0002...) para nunca exibir UUID gigante na tela
+  const invRows = await conn.queryRaw<{ id: string; tenant_id: string; legacy_id: number | null; codigo: string | null }>(
+    `SELECT id, tenant_id, legacy_id, codigo FROM inventarios ORDER BY data_criacao ASC, id ASC`,
+  )
+  const maxInvPorTenant = new Map<string, number>()
+  const usadosInvPorTenant = new Map<string, Set<string>>()
+  for (const r of invRows) {
+    if (!usadosInvPorTenant.has(r.tenant_id)) usadosInvPorTenant.set(r.tenant_id, new Set())
+    const cod = (r.codigo || '').trim().toUpperCase()
+    const m = cod.match(/^INV-(\d+)$/)
+    if (m) {
+      usadosInvPorTenant.get(r.tenant_id)!.add(cod)
+      const n = Number(m[1])
+      if (n > (maxInvPorTenant.get(r.tenant_id) || 0)) maxInvPorTenant.set(r.tenant_id, n)
+    }
+  }
+  for (const r of invRows) {
+    const codAtual = (r.codigo || '').trim()
+    if (codAtual) continue
+    const set = usadosInvPorTenant.get(r.tenant_id)!
+    let num = r.legacy_id && r.legacy_id > 0 ? Number(r.legacy_id) : (maxInvPorTenant.get(r.tenant_id) || 0) + 1
+    while (set.has(`INV-${String(num).padStart(4, '0')}`)) {
+      num = Math.max(num, maxInvPorTenant.get(r.tenant_id) || 0) + 1
+    }
+    const novoCod = `INV-${String(num).padStart(4, '0')}`
+    set.add(novoCod)
+    if (num > (maxInvPorTenant.get(r.tenant_id) || 0)) maxInvPorTenant.set(r.tenant_id, num)
+    await conn.queryRaw(`UPDATE inventarios SET codigo = $1 WHERE id = $2`, [novoCod, r.id])
   }
 }
 

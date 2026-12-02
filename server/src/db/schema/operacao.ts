@@ -265,6 +265,7 @@ export const inventarios = pgTable(
       .notNull()
       .references(() => filiais.id, { onDelete: 'cascade' }),
     legacyId: integer('legacy_id'),
+    codigo: text('codigo'),
     tipoFiltro: text('tipo_filtro'),
     identificadorFiltro: text('identificador_filtro'),
     nome: text('nome'),

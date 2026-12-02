@@ -1245,6 +1245,37 @@ export async function adicionarItemSurpresa({
 // LOG DE AJUSTES
 // ─────────────────────────────────────────────────────────────────────────────
 
+export function formatarCodigoInventario(inv) {
+  if (!inv) return 'INV'
+  if (typeof inv === 'object') {
+    if (inv.codigo && String(inv.codigo).trim()) return String(inv.codigo).trim()
+    if (inv.legacy_id != null && Number(inv.legacy_id) > 0) {
+      return `INV-${String(inv.legacy_id).padStart(4, '0')}`
+    }
+    const rawId = String(inv.id || '').trim()
+    if (/^\d+$/.test(rawId)) return `INV-${rawId.padStart(4, '0')}`
+    return rawId ? `INV-${rawId.slice(-4).toUpperCase()}` : 'INV'
+  }
+  const s = String(inv).trim()
+  if (/^INV-/i.test(s)) return s.toUpperCase()
+  if (/^\d+$/.test(s)) return `INV-${s.padStart(4, '0')}`
+  return s ? `INV-${s.slice(-4).toUpperCase()}` : 'INV'
+}
+
+export async function biparComplemento({ inventario_id, ean_caixa, endereco = '' }) {
+  if (isApiEnabled()) {
+    try {
+      return await apiRequest(`/api/inventario/${inventario_id}/bipar-complemento`, {
+        method: 'POST',
+        body: { ean_caixa, ...(endereco ? { endereco } : {}) },
+      })
+    } catch (e) {
+      return { success: false, error: e.message }
+    }
+  }
+  return { success: false, error: 'Recurso disponível apenas na versão conectada à API na nuvem.' }
+}
+
 export async function listarAjustesLog({ ciclo_id, inventario_id } = {}) {
   if (isApiEnabled()) {
     return (await apiRequest(`/api/inventario/ajustes-log${buildQueryString({ ciclo_id, inventario_id })}`)).data;

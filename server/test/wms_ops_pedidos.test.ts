@@ -1422,9 +1422,124 @@ test('WMS Parte 2G: Inventario Ciclico por Caixa (EAN/SSCC) sem falsas sobras/pe
 
     const invAfter = await app.inject({ method: 'GET', url: `/api/inventario/${invId}`, headers })
     assert.equal(invAfter.json().data.status, 'Finalizado OK')
+    assert.equal(invAfter.json().data.codigo, 'INV-0001')
 
     const iraRes = await app.inject({ method: 'GET', url: `/api/inventario/${invId}/ira`, headers })
     assert.equal(iraRes.json().ira_geral, 100)
+  } finally {
+    await app.close()
+    await conn.close()
+  }
+})
+
+test('WMS Parte 2H: Codigo amigavel INV-XXXX + Bipar Complemento (caixa faltante encontrada antes de aplicar ajustes)', async () => {
+  const { conn, app, headers, mpId, taraId } = await setupBaseApp()
+  try {
+    const loc = await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/locais',
+      headers,
+      payload: { endereco: '1R-01-1', capacidade_max_caixas: 50, tipo_armazenamento: 'FRIO' },
+    })
+    assert.equal(loc.statusCode, 201)
+
+    for (const ean of ['0025739001005897', '0025739002005897']) {
+      const rec = await app.inject({
+        method: 'POST',
+        url: '/api/recebimento/caixa',
+        headers,
+        payload: {
+          ean_caixa: ean,
+          produto_id: mpId,
+          endereco: '1R-01-1',
+          data_producao: '2026-12-01',
+          validade: '2027-10-28',
+          peso_bruto_kg: 22.0,
+          tara_id: taraId,
+          tara_kg: 1.0,
+        },
+      })
+      assert.equal(rec.statusCode, 201, rec.body)
+    }
+
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/inventario',
+      headers,
+      payload: { tipo: 'Ciclico', tipo_filtro: 'Rua', identificador_filtro: '1R-01-1' },
+    })
+    assert.equal(invRes.statusCode, 201)
+    assert.equal(invRes.json().codigo, 'INV-0001')
+    const invId = invRes.json().inventario_id as string
+
+    const itens = (await app.inject({ method: 'GET', url: `/api/inventario/${invId}/itens`, headers })).json().data as Array<any>
+    assert.equal(itens.length, 2)
+    const itOk = itens.find((x) => x.ean_caixa === '0025739001005897')!
+    const itFalta = itens.find((x) => x.ean_caixa === '0025739002005897')!
+
+    // Finaliza contagem com 1 caixa bipada e 1 faltando -> status vira 'Aguardando Ajuste'
+    const lote = await app.inject({
+      method: 'POST',
+      url: '/api/inventario/contagem-lote',
+      headers,
+      payload: {
+        inventario_id: invId,
+        contagens: [
+          { item_id: itOk.id, qtd_contada_caixas: 1, qtd_contada_kg: 21, validade_informada: itOk.validade },
+          { item_id: itFalta.id, qtd_contada_caixas: 0, qtd_contada_kg: 0, validade_informada: itFalta.validade },
+        ],
+      },
+    })
+    assert.equal(lote.statusCode, 200)
+
+    const invPend = (await app.inject({ method: 'GET', url: `/api/inventario/${invId}`, headers })).json().data
+    assert.equal(invPend.status, 'Aguardando Ajuste')
+    assert.equal(invPend.codigo, 'INV-0001')
+
+    // 1. Tentar digitar codigo interno do produto ('10010') -> bloqueia com 400!
+    const badCod = await app.inject({
+      method: 'POST',
+      url: `/api/inventario/${invId}/bipar-complemento`,
+      headers,
+      payload: { ean_caixa: '10010' },
+    })
+    assert.equal(badCod.statusCode, 400)
+
+    // 2. Tentar bipar caixa que ja estava OK -> bloqueia duplicidade com 409!
+    const dup = await app.inject({
+      method: 'POST',
+      url: `/api/inventario/${invId}/bipar-complemento`,
+      headers,
+      payload: { ean_caixa: '0025739001005897' },
+    })
+    assert.equal(dup.statusCode, 409)
+
+    // 3. Bipar a caixa que faltava (mesmo sem zeros a esquerda!) -> vira OK e fecha inventario 100% automaticamente!
+    const comp = await app.inject({
+      method: 'POST',
+      url: `/api/inventario/${invId}/bipar-complemento`,
+      headers,
+      payload: { ean_caixa: '25739002005897' },
+    })
+    assert.equal(comp.statusCode, 200, comp.body)
+    const compJson = comp.json()
+    assert.equal(compJson.success, true)
+    assert.equal(compJson.acao, 'FALTA_ENCONTRADA')
+    assert.equal(compJson.finalizado_ok, true)
+    assert.equal(compJson.divergentes_restantes, 0)
+    assert.equal(compJson.inventario_status, 'Finalizado OK')
+
+    const iraFinal = (await app.inject({ method: 'GET', url: `/api/inventario/${invId}/ira`, headers })).json()
+    assert.equal(iraFinal.ira_geral, 100)
+
+    // 4. Apos Finalizado OK nao aceita mais bipagens -> 409
+    const posFin = await app.inject({
+      method: 'POST',
+      url: `/api/inventario/${invId}/bipar-complemento`,
+      headers,
+      payload: { ean_caixa: '0025739002005897' },
+    })
+    assert.equal(posFin.statusCode, 409)
   } finally {
     await app.close()
     await conn.close()

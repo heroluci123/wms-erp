@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
-import { MapPin, Box, CheckCircle2, AlertCircle, Plus, X, Package, Settings, List, ArrowRight, MoveRight, Layers } from 'lucide-react'
+import { MapPin, Box, CheckCircle2, AlertCircle, Plus, X, Package, Settings, List, ArrowRight, MoveRight, Layers, ScanLine } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { apiRequest, isApiEnabled } from '../lib/apiClient.js'
 import * as inventariosQueries from '../queries/inventarios.js';
@@ -85,6 +85,16 @@ export function InventarioOperador() {
 
   const [isFinalizando, setIsFinalizando] = useState(false)
 
+  // Modo Complementar Contagem (bipar caixas encontradas em inventário 'Aguardando Ajuste' antes dos ajustes)
+  const [modoComplemento, setModoComplemento] = useState(false)
+  const [enderecosComplemento, setEnderecosComplemento] = useState([])
+  const [enderecoCompSel, setEnderecoCompSel] = useState('')
+  const [eanCompInput, setEanCompInput] = useState('')
+  const [bipandoComp, setBipandoComp] = useState(false)
+  const [feedbackComp, setFeedbackComp] = useState(null)
+  const [bipesCompSessao, setBipesCompSessao] = useState([])
+  const compInputRef = useRef(null)
+
   // ─── 1. Carregar inventários e taras ─────────────────────────────────────
   const carregar = async () => {
     try {
@@ -92,8 +102,10 @@ export function InventarioOperador() {
         inventariosQueries.listar(),
         tarasQueries.listar(true),
       ])
-      const emContagem = all.filter(i => i.status === 'Em Contagem' || i.status === 'Aberto')
-      setInventarios(emContagem)
+      const abertosOuComp = all.filter(
+        i => i.status === 'Em Contagem' || i.status === 'Aberto' || (i.status === 'Aguardando Ajuste' && i.tipo !== 'CargaInicial')
+      )
+      setInventarios(abertosOuComp)
       setTaras(listaTaras)
       const padrao = resolverTaraSelecionada(listaTaras, '')
       if (padrao) {
@@ -132,6 +144,9 @@ export function InventarioOperador() {
     try {
       const isCarga = inv.tipo === 'CargaInicial'
       setInventarioAtivo(inv)
+      setModoComplemento(false)
+      setFeedbackComp(null)
+      setBipesCompSessao([])
 
       if (isCarga) {
         setEnderecosPendentes([])
@@ -143,6 +158,17 @@ export function InventarioOperador() {
       } else {
         const itens = await inventariosQueries.listarItens(inv.id)
         const pendentes = itens.filter(i => ['Pendente', '2ª Contagem', '3ª Contagem'].includes(i.status_item))
+
+        // Se já finalizou contagem mas está 'Aguardando Ajuste', abre Modo Complementar (bipar caixas encontradas!)
+        if (pendentes.length === 0 && inv.status === 'Aguardando Ajuste') {
+          const ends = [...new Set(itens.map(i => i.endereco).filter(Boolean))].sort()
+          setEnderecosComplemento(ends)
+          setEnderecoCompSel(ends.length === 1 ? ends[0] : '')
+          setEanCompInput('')
+          setModoComplemento(true)
+          setTimeout(() => compInputRef.current?.focus(), 120)
+          return
+        }
 
         if (pendentes.length === 0) {
           toastWarning('Aviso', 'Este inventário não tem itens pendentes.')
@@ -158,6 +184,50 @@ export function InventarioOperador() {
       }
     } catch (e) {
       toastError('Erro', 'Falha ao carregar itens')
+    }
+  }
+
+  const handleBiparComplementoColetor = async (e) => {
+    e.preventDefault()
+    const codigo = String(eanCompInput || '').trim()
+    if (!codigo || bipandoComp || !inventarioAtivo) return
+    setBipandoComp(true)
+    setFeedbackComp(null)
+    try {
+      const res = await inventariosQueries.biparComplemento({
+        inventario_id: inventarioAtivo.id,
+        ean_caixa: codigo,
+        endereco: enderecoCompSel || '',
+      })
+      if (!res?.success) {
+        const msg = res?.error || 'Etiqueta não aceita neste inventário.'
+        setFeedbackComp({ tipo: 'err', msg })
+        toastError('Bipagem Recusada', msg)
+      } else {
+        setFeedbackComp({
+          tipo: res.acao === 'SOBRA_BIPADA' ? 'warn' : 'ok',
+          msg: res.mensagem,
+        })
+        if (res.item) {
+          setBipesCompSessao(prev => [{ ...res.item, acao: res.acao, ts: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) }, ...prev])
+        }
+        toastSuccess(res.finalizado_ok ? 'Inventário 100% OK!' : 'Caixa Incluída!', res.mensagem)
+        if (res.finalizado_ok) {
+          setTimeout(() => {
+            setModoComplemento(false)
+            setInventarioAtivo(null)
+            carregar()
+          }, 1200)
+        }
+      }
+    } catch (err) {
+      const msg = err?.message || 'Erro ao incluir caixa.'
+      setFeedbackComp({ tipo: 'err', msg })
+      toastError('Erro', msg)
+    } finally {
+      setEanCompInput('')
+      setBipandoComp(false)
+      setTimeout(() => compInputRef.current?.focus(), 60)
     }
   }
 
@@ -806,30 +876,208 @@ export function InventarioOperador() {
           <div className="card text-center text-muted">Nenhum inventário aberto no momento.</div>
         ) : (
           <div className="flex-col gap-12">
-            {inventarios.map(inv => (
-              <div key={inv.id} className="card card--elevated cursor-pointer" onClick={() => selecionarInventario(inv)}
-                style={{ borderLeft: inv.tipo === 'CargaInicial' ? '4px solid var(--warning)' : '4px solid var(--primary)', cursor: 'pointer' }}>
-                <div className="flex justify-between items-center">
-                  <div>
-                    <h3 className="text-primary font-bold mb-4">
-                      {inv.tipo === 'CargaInicial' ? '🏭 Carga Inicial' : `Inventário #${inv.id} — ${inv.tipo_filtro} ${inv.identificador_filtro || ''}`}
-                    </h3>
-                    <div className="text-sm text-muted">
-                      {inv.tipo === 'CargaInicial'
-                        ? 'Carga Inicial do Sistema — Bipe endereços livremente'
-                        : `${inv.itens_pendentes || 0} posições pendentes · ${inv.itens_ok || 0} OK`}
+            {inventarios.map(inv => {
+              const codInv = inventariosQueries.formatarCodigoInventario(inv)
+              const ehComplemento = inv.status === 'Aguardando Ajuste'
+              return (
+                <div key={inv.id} className="card card--elevated cursor-pointer" onClick={() => selecionarInventario(inv)}
+                  style={{
+                    borderLeft:
+                      inv.tipo === 'CargaInicial'
+                        ? '4px solid var(--warning)'
+                        : ehComplemento
+                          ? '4px solid #f59e0b'
+                          : '4px solid var(--primary)',
+                    cursor: 'pointer',
+                  }}>
+                  <div className="flex justify-between items-center gap-12">
+                    <div style={{ minWidth: 0 }}>
+                      <h3 className="text-primary font-bold mb-4" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span>
+                          {inv.tipo === 'CargaInicial'
+                            ? `🏭 Carga Inicial (${codInv})`
+                            : `${codInv} — ${inv.nome || `${inv.tipo_filtro || ''} ${inv.identificador_filtro || ''}`.trim()}`}
+                        </span>
+                        {ehComplemento && (
+                          <span style={{
+                            fontSize: 10, fontWeight: 800, padding: '2px 8px', borderRadius: 99,
+                            background: 'rgba(245, 158, 11, 0.18)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.45)',
+                          }}>
+                            BIPAR ENCONTRADAS
+                          </span>
+                        )}
+                      </h3>
+                      <div className="text-sm text-muted">
+                        {inv.tipo === 'CargaInicial'
+                          ? 'Carga Inicial do Sistema — Bipe endereços livremente'
+                          : ehComplemento
+                            ? 'Contagem finalizada com divergência • Toque para bipar caixas encontradas antes do ajuste'
+                            : `${inv.itens_pendentes || 0} posições pendentes · ${inv.itens_ok || 0} OK`}
+                      </div>
+                    </div>
+                    <div className="text-right" style={{ flexShrink: 0 }}>
+                      {inv.tipo === 'CargaInicial' ? (
+                        <div className="text-warning font-bold text-sm">INICIAR →</div>
+                      ) : ehComplemento ? (
+                        <div style={{ color: '#fbbf24', fontWeight: 800, fontSize: 13 }}>COMPLEMENTAR →</div>
+                      ) : (
+                        <div className="text-warning font-bold text-lg">{inv.itens_pendentes || 0} pendentes</div>
+                      )}
                     </div>
                   </div>
-                  <div className="text-right">
-                    {inv.tipo === 'CargaInicial' ? (
-                      <div className="text-warning font-bold text-sm">INICIAR →</div>
-                    ) : (
-                      <div className="text-warning font-bold text-lg">{inv.itens_pendentes || 0} pendentes</div>
-                    )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // Tela dedicada: Complementar Contagem (Bipar Caixas Encontradas antes dos ajustes)
+  if (modoComplemento) {
+    const codAtivo = inventariosQueries.formatarCodigoInventario(inventarioAtivo)
+    return (
+      <div style={{ maxWidth: 600 }}>
+        <div className="page-header mb-16">
+          <div>
+            <h1 className="page-header__title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ScanLine size={22} color="#38bdf8" /> {codAtivo} — Complementar
+            </h1>
+            <p className="page-header__subtitle">
+              {inventarioAtivo.nome || `${inventarioAtivo.tipo_filtro || ''} ${inventarioAtivo.identificador_filtro || ''}`}
+            </p>
+          </div>
+          <button
+            className="btn btn--ghost btn--sm"
+            onClick={() => {
+              setModoComplemento(false)
+              setInventarioAtivo(null)
+              carregar()
+            }}
+          >
+            ← Voltar
+          </button>
+        </div>
+
+        <div className="card mb-16" style={{ borderLeft: '4px solid #38bdf8' }}>
+          <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 4 }}>
+            Encontrou caixa faltante? Bipe a etiqueta abaixo
+          </div>
+          <div className="text-xs text-muted mb-12">
+            Cada caixa bipada entra automaticamente neste mesmo inventário antes da aplicação de ajustes. Não é necessário recontar o que já estava OK.
+          </div>
+
+          {enderecosComplemento.length > 1 && (
+            <div className="mb-12">
+              <label className="form-label" style={{ display: 'block', marginBottom: 4, fontSize: 11.5 }}>
+                Endereço (opcional — detectado pela etiqueta para faltas):
+              </label>
+              <select
+                className="form-input"
+                value={enderecoCompSel}
+                onChange={(e) => setEnderecoCompSel(e.target.value)}
+                style={{ width: '100%', height: 40 }}
+              >
+                <option value="">Detectar automaticamente pela etiqueta</option>
+                {enderecosComplemento.map((end) => (
+                  <option key={end} value={end}>{end}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {enderecosComplemento.length === 1 && (
+            <div className="text-xs mb-12" style={{ color: '#38bdf8', fontWeight: 700 }}>
+              <MapPin size={13} style={{ verticalAlign: 'middle' }} /> Endereço: <span className="font-mono">{enderecosComplemento[0]}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleBiparComplementoColetor}>
+            <input
+              ref={compInputRef}
+              id="inv-complemento-ean"
+              type="text"
+              className="form-input font-mono"
+              style={{ width: '100%', height: 50, fontSize: 16, fontWeight: 700 }}
+              placeholder="Bipe a etiqueta EAN/SSCC da caixa encontrada..."
+              value={eanCompInput}
+              onChange={(e) => setEanCompInput(e.target.value)}
+              disabled={bipandoComp}
+              autoFocus
+              autoComplete="off"
+            />
+          </form>
+
+          {feedbackComp && (
+            <div
+              style={{
+                marginTop: 12,
+                padding: '10px 12px',
+                borderRadius: 9,
+                fontSize: 13,
+                fontWeight: 600,
+                background:
+                  feedbackComp.tipo === 'ok'
+                    ? 'rgba(34, 197, 94, 0.14)'
+                    : feedbackComp.tipo === 'warn'
+                      ? 'rgba(245, 158, 11, 0.14)'
+                      : 'rgba(239, 68, 68, 0.14)',
+                border: `1px solid ${
+                  feedbackComp.tipo === 'ok'
+                    ? 'rgba(34, 197, 94, 0.45)'
+                    : feedbackComp.tipo === 'warn'
+                      ? 'rgba(245, 158, 11, 0.45)'
+                      : 'rgba(239, 68, 68, 0.45)'
+                }`,
+                color:
+                  feedbackComp.tipo === 'ok'
+                    ? '#86efac'
+                    : feedbackComp.tipo === 'warn'
+                      ? '#fde68a'
+                      : '#fca5a5',
+              }}
+            >
+              {feedbackComp.msg}
+            </div>
+          )}
+        </div>
+
+        {bipesCompSessao.length > 0 && (
+          <div className="card">
+            <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 10 }}>
+              Caixas incluídas nesta sessão ({bipesCompSessao.length})
+            </div>
+            <div className="flex-col gap-8">
+              {bipesCompSessao.map((b, idx) => (
+                <div
+                  key={`${b.ean_caixa}-${idx}`}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '9px 11px',
+                    borderRadius: 8,
+                    background: 'var(--bg-2)',
+                    borderLeft: `3px solid ${b.acao === 'SOBRA_BIPADA' ? '#f59e0b' : '#22c55e'}`,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{b.produto_descricao}</div>
+                    <div className="font-mono text-xs text-muted">
+                      {b.ean_caixa} • {b.endereco} • {fmtKg2(b.peso_kg || 0)}
+                    </div>
+                  </div>
+                  <div className="text-right" style={{ flexShrink: 0 }}>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: b.acao === 'SOBRA_BIPADA' ? '#fbbf24' : '#4ade80' }}>
+                      {b.acao === 'SOBRA_BIPADA' ? 'SOBRA' : 'OK ✓'}
+                    </div>
+                    <div className="font-mono text-xs text-muted">{b.ts}</div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -1021,12 +1269,18 @@ export function InventarioOperador() {
       <div className="page-header mb-16">
         <div>
           <h1 className="page-header__title">
-            {isCargaAtiva ? '🏭 Carga Inicial' : step === 0 ? `Inventário #${inventarioAtivo.id}` : `Contando: ${enderecoAtual}`}
+            {isCargaAtiva
+              ? `🏭 Carga Inicial (${inventariosQueries.formatarCodigoInventario(inventarioAtivo)})`
+              : step === 0
+                ? `${inventariosQueries.formatarCodigoInventario(inventarioAtivo)} — ${inventarioAtivo.nome || `${inventarioAtivo.tipo_filtro || ''} ${inventarioAtivo.identificador_filtro || ''}`}`
+                : `Contando: ${enderecoAtual}`}
           </h1>
           <p className="page-header__subtitle">
             {isCargaAtiva
-              ? `Inventário #${inventarioAtivo.id} | ${contagemLocal.length > 0 ? `${enderecoAtual} — ${totalCaixasBipadas} caixas` : 'Bipe o endereço para começar'}`
-              : step === 0 ? `${enderecosPendentes.length} endereços pendentes` : `Inventário #${inventarioAtivo.id}`}
+              ? `${inventariosQueries.formatarCodigoInventario(inventarioAtivo)} | ${contagemLocal.length > 0 ? `${enderecoAtual} — ${totalCaixasBipadas} caixas` : 'Bipe o endereço para começar'}`
+              : step === 0
+                ? `${enderecosPendentes.length} endereços pendentes`
+                : `Inventário ${inventariosQueries.formatarCodigoInventario(inventarioAtivo)}`}
           </p>
         </div>
         <div className="flex gap-8">
