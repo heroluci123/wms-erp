@@ -24,6 +24,7 @@ import {
   fmtKg2,
   fmtKg3,
   hojeIsoLocal,
+  parseNumero,
   validarPesagemTara,
 } from '../utils/rastreabilidade.js'
 
@@ -552,19 +553,24 @@ export function Producao() {
 
       const padrao = resolverTaraSelecionada(taras, formSaida.tara_id)
       setFormSaida(prev => ({
-        data_producao: det.data_producao || hojeIsoLocal(),
+        ...prev,
+        data_producao: manterSubAba && prev.data_producao ? prev.data_producao : (det.data_producao || hojeIsoLocal()),
         validade: prev.validade || '',
-        tara_id: padrao ? String(padrao.id) : prev.tara_id,
+        tara_id: prev.tara_modo === 'MANUAL' ? null : (padrao ? String(padrao.id) : prev.tara_id),
         peso_bruto: '',
         qtd_pecas: '',
       }))
 
       if (det.previstos_saida?.length > 0) {
         const existeAtual = det.previstos_saida.some(p => String(p.produto_id) === String(produtoSaidaId))
-        if (!existeAtual) {
+        if (!manterSubAba) {
+          if (!existeAtual) {
+            setProdutoSaidaId(String(det.previstos_saida[0].produto_id))
+          }
+          setMostrarTodosProdutosSaida(false)
+        } else if (!produtoSaidaId) {
           setProdutoSaidaId(String(det.previstos_saida[0].produto_id))
         }
-        setMostrarTodosProdutosSaida(false)
       } else {
         setMostrarTodosProdutosSaida(true)
       }
@@ -766,7 +772,33 @@ export function Producao() {
 
   // ── OPERADOR: Entrada na Produção (Bipar Caixa Matéria-Prima) ─────────────
   const aplicarEntradaAlocadaNaTela = (res) => {
-    const novoInsumo = res.insumo
+    const cxFallback = res?.caixa
+    const novoInsumo = res?.insumo || (cxFallback ? {
+      id: res.insumo_id || cxFallback.id,
+      op_id: opSelecionada?.id,
+      caixa_id: cxFallback.id,
+      produto_id: cxFallback.produto_id,
+      produto_codigo: cxFallback.produto_codigo || '',
+      produto_descricao: cxFallback.produto_descricao || 'Produto',
+      ean_caixa: cxFallback.ean_caixa || '',
+      validade: cxFallback.validade || null,
+      data_producao: cxFallback.data_producao || null,
+      lote: cxFallback.lote || '',
+      peso_bruto_kg: Number(cxFallback.peso_bruto_kg ?? cxFallback.peso_kg ?? 0),
+      tara_kg: Number(cxFallback.tara_kg || 0),
+      peso_kg: Number(cxFallback.peso_kg || 0),
+      qtd_pecas: cxFallback.qtd_pecas ?? null,
+      operador_nome: operador?.nome || 'Operador',
+    } : null)
+
+    if (!novoInsumo) {
+      feedbackSom.sucesso()
+      toastSuccess('Entrada Registrada', `Caixa alocada na ${opSelecionada.codigo}.`)
+      setScanEntrada('')
+      abrirDetalhesOP(opSelecionada.id, true)
+      setTimeout(() => entradaRef.current?.focus(), 60)
+      return
+    }
     const pesoAdicionado = Number(novoInsumo.peso_kg || 0)
 
     setOpSelecionada(prev => {
@@ -927,15 +959,21 @@ export function Producao() {
 
   const handleRegistrarSaidaProducao = async (e) => {
     e?.preventDefault()
-    if (!opSelecionada) return
+    if (!opSelecionada || salvandoSaida) return
     if (!produtoSaidaId) return toastWarning('Produto obrigatório', 'Selecione o produto gerado na produção.')
 
-    const taraAtual = resolverTaraSelecionada(taras, formSaida.tara_id)
+    const isTaraManual = formSaida.tara_modo === 'MANUAL'
+    const taraAtual = isTaraManual ? null : resolverTaraSelecionada(taras, formSaida.tara_id)
+    const taraManualNum = parseNumero(formSaida.tara_manual_kg)
+    const taraKgInformada = isTaraManual
+      ? (Number.isFinite(taraManualNum) && taraManualNum >= 0 ? taraManualNum : 0)
+      : (taraAtual?.peso_kg ?? 0)
+
     const valid = validarPesagemTara({
       dataProducao: formSaida.data_producao,
       validade: formSaida.validade,
-      taraId: taraAtual?.id,
-      taraKg: taraAtual?.peso_kg ?? 0,
+      taraId: isTaraManual ? null : taraAtual?.id,
+      taraKg: taraKgInformada,
       pesoBruto: formSaida.peso_bruto,
       qtdPecas: formSaida.qtd_pecas,
       exigirQtdPecas: true,
@@ -969,10 +1007,32 @@ export function Producao() {
         return
       }
 
+      const caixaGerada = res.caixa_gerada || res.caixa || res.retorno || {
+        id: res.caixa_id,
+        caixa_id: res.caixa_id,
+        ean_caixa: res.ean_caixa || '',
+        produto_id: produtoSaidaId,
+        produto_codigo: prodObj?.codigo || '',
+        produto_descricao: prodObj?.descricao || 'Produto',
+        lote: valid.lote,
+        data_producao: valid.data_producao,
+        validade: valid.validade,
+        peso_bruto_kg: valid.peso_bruto_kg,
+        tara_kg: valid.tara_kg,
+        peso_liquido_kg: valid.peso_liquido_kg,
+        peso_kg: valid.peso_liquido_kg,
+        qtd_pecas: valid.qtd_pecas,
+        origem_tipo: 'PRODUCAO',
+        op_codigo: opSelecionada.codigo,
+      }
+      const pesoLiqGerado = Number(caixaGerada.peso_liquido_kg ?? caixaGerada.peso_kg ?? valid.peso_liquido_kg ?? 0)
+      const descGerada = caixaGerada.produto_descricao || prodObj?.descricao || 'Caixa'
+      const pecasGeradas = caixaGerada.qtd_pecas ?? valid.qtd_pecas
+
       feedbackSom.sucesso()
       toastSuccess(
         'Caixa de Saída Gerada!',
-        `${res.caixa_gerada.produto_descricao} • ${res.caixa_gerada.qtd_pecas} pç • Líq ${fmtKg2(res.caixa_gerada.peso_liquido_kg)} • EAN ${res.caixa_gerada.ean_caixa}`
+        `${descGerada} • ${pecasGeradas} pç • Líq ${fmtKg2(pesoLiqGerado)} • EAN ${caixaGerada.ean_caixa || ''}`
       )
 
       setFormSaida(prev => ({ ...prev, peso_bruto: '', qtd_pecas: '' }))
@@ -980,7 +1040,7 @@ export function Producao() {
 
       setEtiquetasModal({
         open: true,
-        itens: [res.caixa_gerada],
+        itens: [{ ...caixaGerada, peso_liquido_kg: pesoLiqGerado, op_codigo: caixaGerada.op_codigo || opSelecionada.codigo }],
         autoPrint: true,
         titulo: `Etiqueta OP ${opSelecionada.codigo} — Saída da Produção`,
       })

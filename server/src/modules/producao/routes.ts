@@ -551,11 +551,15 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
             ean_caixa: estoqueCaixas.eanCaixa,
             produto_codigo: produtos.codigo,
             produto_descricao: produtos.descricao,
+            registro_dipoa: produtos.registroDipoa,
+            produto_especificacao: produtoEspecificacoes.nome,
+            temperatura_rotulo: produtoEspecificacoes.temperaturaRotulo,
             created_at: opRetornos.createdAt,
           })
           .from(opRetornos)
           .innerJoin(estoqueCaixas, eq(estoqueCaixas.id, opRetornos.caixaId))
           .innerJoin(produtos, eq(produtos.id, opRetornos.produtoId))
+          .leftJoin(produtoEspecificacoes, eq(produtoEspecificacoes.id, produtos.especificacaoId))
           .leftJoin(taras, eq(taras.id, opRetornos.taraId))
           .where(eq(opRetornos.opId, opId))
           .orderBy(desc(opRetornos.createdAt)),
@@ -567,12 +571,21 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
         peso_bruto_kg: toNum(i.peso_bruto_kg, toNum(i.peso_kg, 0)),
         tara_kg: toNum(i.tara_kg, 0),
       }))
-      const retNorm = retornos.map((r) => ({
-        ...r,
-        peso_kg: toNum(r.peso_kg, 0),
-        peso_bruto_kg: toNum(r.peso_bruto_kg, toNum(r.peso_kg, 0)),
-        tara_kg: toNum(r.tara_kg, 0),
-      }))
+      const retNorm = retornos.map((r) => {
+        const pesoLiq = toNum(r.peso_kg, 0)
+        return {
+          ...r,
+          op_codigo: op.codigo,
+          origem_tipo: 'PRODUCAO',
+          peso_kg: pesoLiq,
+          peso_liquido_kg: pesoLiq,
+          peso_bruto_kg: toNum(r.peso_bruto_kg, pesoLiq),
+          tara_kg: toNum(r.tara_kg, 0),
+          registro_dipoa: r.registro_dipoa || '',
+          produto_especificacao: r.produto_especificacao || '',
+          temperatura_rotulo: r.temperatura_rotulo || '',
+        }
+      })
 
       return {
         data: {
@@ -859,11 +872,29 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
         }
         await recalcularPosicaoEnderecos(tx, ctx.tenantId, op.filialId, [endOrig, op.codigo])
 
+        const caixaNorm = normalizeCaixaRow({ ...cRaw, endereco: op.codigo, lote: loteCaixa })
         return {
           success: true,
           insumo_id: insumoId,
           remessa_automatica: remessaAuto,
-          caixa: normalizeCaixaRow({ ...cRaw, endereco: op.codigo, lote: loteCaixa }),
+          caixa: caixaNorm,
+          insumo: {
+            id: insumoId,
+            op_id: opId,
+            caixa_id: cRaw.id,
+            produto_id: cRaw.produto_id,
+            produto_codigo: cRaw.produto_codigo || '',
+            produto_descricao: cRaw.produto_descricao || '',
+            ean_caixa: cRaw.ean_caixa,
+            validade: cRaw.validade || null,
+            data_producao: cRaw.data_producao || null,
+            lote: loteCaixa,
+            peso_bruto_kg: brutoCaixa,
+            tara_kg: taraCaixa,
+            peso_kg: pesoCaixa,
+            qtd_pecas: cRaw.qtd_pecas ?? null,
+            operador_nome: ctx.operador.nome,
+          },
         }
       })
 
@@ -884,6 +915,7 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
         tara_kg?: number
         data_producao?: string
         validade?: string
+        lote?: string
         qtd_pecas: number
         ean_caixa?: string
         preco_venda_ref_kg?: number
@@ -925,6 +957,7 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
         const pesagem = validarPesagemTaraPayload({
           data_producao: body.data_producao || op.dataProducao || hojeIsoLocal(),
           validade: body.validade,
+          lote: body.lote,
           peso_bruto_kg: body.peso_bruto_kg,
           tara_id: taraId,
           tara_kg: taraKg,
@@ -1029,6 +1062,7 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
         }
 
         return {
+          id: caixaId,
           retorno_id: retornoId,
           caixa_id: caixaId,
           ean_caixa: eanFinal,
@@ -1038,6 +1072,7 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
           produto_especificacao: especNome,
           temperatura_rotulo: tempRotulo,
           registro_dipoa: prod.registroDipoa || '',
+          origem_tipo: 'PRODUCAO',
           op_codigo: op.codigo,
           endereco: enderecoRetorno,
           lote: pesagem.lote,
@@ -1046,11 +1081,12 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
           peso_bruto_kg: pesagem.pesoBrutoKg,
           tara_kg: pesagem.taraKg,
           peso_kg: pesagem.pesoLiquidoKg,
+          peso_liquido_kg: pesagem.pesoLiquidoKg,
           qtd_pecas: pesagem.qtdPecas,
         }
       })
 
-      return reply.code(201).send({ success: true, retorno: retornoCriado })
+      return reply.code(201).send({ success: true, retorno: retornoCriado, caixa_gerada: retornoCriado })
     },
   )
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wmsphere-pwa-v17'
+const CACHE_NAME = 'wmsphere-pwa-v18'
 const STATIC_ASSETS = ['/', '/manifest.json', '/icon.png']
 
 self.addEventListener('install', (event) => {

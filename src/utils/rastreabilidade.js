@@ -134,7 +134,9 @@ export function validarPesagemTara({
     data_producao: dataProdIso || null,
     validade: validadeIso || null,
     lote,
-    tara_id: taraId ? Number(taraId) : null,
+    tara_id: taraId
+      ? (/^\d+$/.test(String(taraId).trim()) ? Number(taraId) : String(taraId).trim())
+      : null,
     tara_kg: taraFinal,
     peso_bruto_kg: brutoFinal,
     peso_liquido_kg: liquidoFinal,

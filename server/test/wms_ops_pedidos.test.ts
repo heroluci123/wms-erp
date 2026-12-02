@@ -360,6 +360,9 @@ test('WMS Parte 2B: OP Producao (FEFO, Lock Concorrente FOR UPDATE, Auto-Arvore 
     ])
     const sucessos = [r1.json(), r2.json()].filter((x) => x.success === true)
     assert.equal(sucessos.length, 1, 'Lock PostgreSQL deve impedir reserva dupla concorrente da mesma caixa')
+    assert.ok(sucessos[0].insumo, 'entrar-caixa deve retornar objeto insumo para atualizar UI da OP')
+    assert.equal(sucessos[0].insumo.peso_kg, 25)
+    assert.equal(sucessos[0].insumo.ean_caixa, '7890002000011')
 
     // Registrar Retorno da Producao (18.5 kg liquido de ACEM)
     const retRes = await app.inject({
@@ -378,7 +381,12 @@ test('WMS Parte 2B: OP Producao (FEFO, Lock Concorrente FOR UPDATE, Auto-Arvore 
     })
     assert.equal(retRes.statusCode, 201)
     assert.equal(retRes.json().retorno.peso_kg, 18.5)
+    assert.equal(retRes.json().retorno.peso_liquido_kg, 18.5)
     assert.match(retRes.json().retorno.ean_caixa, /^0025\d{12}$/)
+    assert.ok(retRes.json().caixa_gerada, 'retorno deve expor caixa_gerada para toast e etiqueta Zebra')
+    assert.equal(retRes.json().caixa_gerada.id, retRes.json().retorno.caixa_id)
+    assert.equal(retRes.json().caixa_gerada.peso_liquido_kg, 18.5)
+    assert.equal(retRes.json().caixa_gerada.qtd_pecas, 10)
 
     // Finalizar OP -> rendimento = 18.5 / 25.0 = 74% e aprende arvore PESCOCO -> ACEM!
     const finRes = await app.inject({

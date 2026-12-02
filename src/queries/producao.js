@@ -528,10 +528,38 @@ export async function escanearEAlocarEntradaOP({
   operador_nome = 'Operador',
 }) {
   if (isApiEnabled()) {
-    return apiRequest(`/api/ops/${op_id}/entrar-caixa`, {
-      method: 'POST',
-      body: { ean, forcarConfirmacao },
-    })
+    try {
+      const res = await apiRequest(`/api/ops/${op_id}/entrar-caixa`, {
+        method: 'POST',
+        body: { ean, forcarConfirmacao },
+      })
+      if (res?.success && !res.insumo && res.caixa) {
+        const cx = res.caixa
+        return {
+          ...res,
+          insumo: {
+            id: res.insumo_id || cx.id,
+            op_id,
+            caixa_id: cx.id,
+            produto_id: cx.produto_id,
+            produto_codigo: cx.produto_codigo || '',
+            produto_descricao: cx.produto_descricao || '',
+            ean_caixa: cx.ean_caixa || '',
+            validade: cx.validade || null,
+            data_producao: cx.data_producao || null,
+            lote: cx.lote || '',
+            peso_bruto_kg: Number(cx.peso_bruto_kg ?? cx.peso_kg ?? 0),
+            tara_kg: Number(cx.tara_kg || 0),
+            peso_kg: Number(cx.peso_kg || 0),
+            qtd_pecas: cx.qtd_pecas ?? null,
+            operador_nome: operador_nome || 'Operador',
+          },
+        }
+      }
+      return res
+    } catch (err) {
+      return { success: false, code: 'ERRO', error: err.message }
+    }
   }
   await assertPermissao(['producao_entrada', 'retorno_producao'])
   await ensureRastreabilidadeSchema()
@@ -825,14 +853,36 @@ export async function adicionarRetorno(
           qtd_pecas,
           data_producao,
           validade,
+          lote: lote || undefined,
         },
       })
+      const ret = res.caixa_gerada || res.retorno || {}
+      const pesoLiq = Number(ret.peso_liquido_kg ?? ret.peso_kg ?? peso_kg ?? 0)
+      const caixaGerada = {
+        ...ret,
+        id: ret.caixa_id || ret.id,
+        caixa_id: ret.caixa_id || ret.id,
+        ean_caixa: ret.ean_caixa || ean_caixa || '',
+        produto_id: ret.produto_id ?? produto_id,
+        produto_codigo: ret.produto_codigo ?? produto_codigo ?? '',
+        produto_descricao: ret.produto_descricao ?? '',
+        peso_kg: pesoLiq,
+        peso_liquido_kg: pesoLiq,
+        peso_bruto_kg: Number(ret.peso_bruto_kg ?? bruto),
+        tara_kg: Number(ret.tara_kg ?? tara_kg ?? 0),
+        qtd_pecas: ret.qtd_pecas ?? qtd_pecas ?? null,
+        data_producao: ret.data_producao ?? data_producao ?? null,
+        validade: ret.validade ?? validade ?? null,
+        lote: ret.lote ?? lote ?? '',
+        origem_tipo: ret.origem_tipo || 'PRODUCAO',
+      }
       return {
         success: true,
-        caixa_id: res.retorno?.caixa_id,
-        ean_caixa: res.retorno?.ean_caixa,
-        peso_kg: res.retorno?.peso_kg,
-        caixa: res.retorno,
+        caixa_id: caixaGerada.caixa_id,
+        ean_caixa: caixaGerada.ean_caixa,
+        peso_kg: caixaGerada.peso_kg,
+        caixa: caixaGerada,
+        caixa_gerada: caixaGerada,
       }
     } catch (err) {
       return { success: false, error: err.message }
