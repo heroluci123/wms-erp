@@ -1,4 +1,4 @@
-import { isCliente, temPermissao, temAlgumaPermissao } from './permissoes.js'
+import { isAdministradorOuSuperior, isCliente, temPermissao, temAlgumaPermissao } from './permissoes.js'
 
 /**
  * Catálogo unificado de módulos do WMSphere para o Menu Lateral e para a Busca
@@ -155,7 +155,11 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'Central de Pendências',
       section: secaoInicio,
       icon: 'BellRing',
-      visible: true,
+      visible:
+        isAdministradorOuSuperior(operador) ||
+        temAlgumaPermissao(operador, [
+          'pedidos', 'financeiro', 'financeiro_pedidos', 'compras', 'producao_criar_op', 'roteirizacao', 'dashboard_executivo',
+        ]),
       keywords: ['pendencia', 'alerta', 'notificacao', 'aviso', 'validade', 'vencimento', 'aprovacao', 'central'],
     },
     {
@@ -173,7 +177,7 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'Estoque Mínimo Dinâmico',
       section: secaoInicio,
       icon: 'TrendingDown',
-      visible: temAlgumaPermissao(operador, ['consulta_estoque', 'relatorios_estoque']),
+      visible: temAlgumaPermissao(operador, ['relatorios_estoque', 'compras', 'dashboard_executivo']),
       keywords: ['estoque', 'minimo', 'dinamico', 'reposicao', 'ruptura', 'giro', 'consumo', 'compras', 'sugestao compra', 'cobertura'],
     },
     {
@@ -258,7 +262,7 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'Pedidos de Compra',
       section: 'Compras & Insumos',
       icon: 'ShoppingBag',
-      visible: temAlgumaPermissao(operador, ['compras', 'recebimento']),
+      visible: temPermissao(operador, 'compras'),
       keywords: ['compras', 'compra', 'pedido de compra', 'pc', 'xml', 'nfe entrada', 'importar xml', 'nota entrada', 'fornecedor', 'cotacao', 'higiene', 'uso e consumo', 'escriturar', 'custo', 'suprimentos'],
     },
     {
@@ -267,7 +271,7 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'Coleta de Insumos',
       section: 'Compras & Insumos',
       icon: 'Boxes',
-      visible: temAlgumaPermissao(operador, ['insumos_coleta', 'compras', 'varejo_acougue', 'producao_entrada']),
+      visible: temAlgumaPermissao(operador, ['insumos_coleta', 'compras', 'varejo_acougue']),
       keywords: ['compras', 'insumo', 'insumos', 'embalagem', 'saco vacuo', 'caixa papelao', 'coleta', 'retirada', 'almoxarifado', 'uso e consumo', 'material'],
     },
     {
@@ -277,9 +281,7 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       section: 'Compras & Insumos',
       icon: 'ShieldCheck',
       visible: temAlgumaPermissao(operador, [
-        'compras', 'fornecedores', 'recebimento', 'estoque_enderecos',
-        'consulta_estoque', 'relatorios_estoque', 'dashboard_executivo',
-        'varejo_acougue', 'financeiro',
+        'compras', 'relatorios_estoque', 'dashboard_executivo', 'financeiro',
       ]),
       keywords: [
         'governanca', 'compras', 'cotacao', 'cotacoes', 'rfq', 'mapa comparativo',
@@ -299,7 +301,7 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'Inter-Unidades',
       section: 'Faturamento',
       icon: 'ArrowRightLeft',
-      visible: temAlgumaPermissao(operador, ['interunidades', 'movimentacao', 'fiscal', 'varejo_acougue']),
+      visible: temAlgumaPermissao(operador, ['interunidades', 'fiscal', 'varejo_acougue']),
       keywords: ['interunidades', 'inter', 'unidade', 'filial', 'filiais', 'transferencia', 'remessa', 'industrializacao', 'retorno producao', 'faturamento diario', 'cfop 5901', 'cfop 5152', 'loja', 'matriz'],
     },
     {
@@ -353,7 +355,9 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'App Motorista (PWA)',
       section: 'Faturamento',
       icon: 'Smartphone',
-      visible: temAlgumaPermissao(operador, ['roteirizacao', 'roteirizacao_carregamento', 'saida', 'expedicao', 'pedidos']),
+      visible:
+        temPermissao(operador, 'roteirizacao') ||
+        String(operador?.perfil || '').toUpperCase().includes('MOTORISTA'),
       keywords: ['motorista', 'app', 'pwa', 'iphone', 'celular', 'mobile', 'entregas', 'canhoto', 'assinatura', 'comprovante', 'pod', 'rota', 'waze', 'gps', 'checklist'],
     },
 
@@ -562,7 +566,7 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'Fornecedores & SIF',
       section: 'Comercial & Estrutura',
       icon: 'Truck',
-      visible: temAlgumaPermissao(operador, ['fornecedores', 'recebimento']),
+      visible: temPermissao(operador, 'fornecedores'),
       keywords: ['fornecedor', 'fornecedores', 'compras', 'sif', 'frigorifico', 'abatedouro', 'industria', 'parceiro', 'cnpj'],
     },
     {
@@ -645,7 +649,9 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'Manual & Go-Live',
       section: 'Cadastros',
       icon: 'BookOpen',
-      visible: !isCliente(operador),
+      visible:
+        isAdministradorOuSuperior(operador) ||
+        temAlgumaPermissao(operador, ['dashboard_executivo', 'operadores', 'empresas_filiais', 'configurar_sistema']),
       keywords: [
         'manual', 'golive', 'go-live', 'implantacao', 'deploy', 'producao', 'vercel', 'render', 'railway',
         'postgresql', 'neon', 'supabase', 'iphone', 'pwa', 'passo a passo', 'treinamento', 'ajuda',

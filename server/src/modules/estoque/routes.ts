@@ -1018,7 +1018,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
 
   app.post(
     '/api/estoque/carga-inicial',
-    { preHandler: requirePermission(['inventario_carga_inicial', 'estoque_enderecos']) },
+    { preHandler: requirePermission(['inventario_carga_inicial', 'inventario_coletor', 'estoque_enderecos']) },
     async (req) => {
       const ctx = req.authCtx!
       const body = req.body as {

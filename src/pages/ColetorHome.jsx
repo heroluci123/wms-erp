@@ -294,7 +294,9 @@ export function ColetorHome() {
         icon: <Smartphone size={24} />,
         rota: '/motorista',
         cor: '#0ea5e9',
-        visivel: temAlgumaPermissao(operador, ['roteirizacao', 'roteirizacao_carregamento', 'saida', 'expedicao', 'pedidos']),
+        visivel:
+          temPermissao(operador, 'roteirizacao') ||
+          String(operador?.perfil || '').toUpperCase().includes('MOTORISTA'),
       },
       {
         id: 'whatsapp-inbox',
@@ -367,9 +369,7 @@ export function ColetorHome() {
         rota: '/governanca-perdas',
         cor: '#f59e0b',
         visivel: temAlgumaPermissao(operador, [
-          'compras', 'fornecedores', 'recebimento', 'estoque_enderecos',
-          'consulta_estoque', 'relatorios_estoque', 'dashboard_executivo',
-          'varejo_acougue', 'financeiro',
+          'compras', 'relatorios_estoque', 'dashboard_executivo', 'financeiro',
         ]),
       },
       {
@@ -380,7 +380,7 @@ export function ColetorHome() {
         icon: <ShoppingBag size={24} />,
         rota: '/compras',
         cor: '#818cf8',
-        visivel: temAlgumaPermissao(operador, ['compras', 'recebimento']),
+        visivel: temPermissao(operador, 'compras'),
       },
 
       // ── LOJA & PDV (VAREJO) ─────────────────────────────────────────────────
@@ -494,7 +494,9 @@ export function ColetorHome() {
         icon: <BellRing size={24} />,
         rota: '/pendencias',
         cor: '#f59e0b',
-        visivel: true,
+        visivel: temAlgumaPermissao(operador, [
+          'pedidos', 'financeiro', 'financeiro_pedidos', 'compras', 'producao_criar_op', 'roteirizacao', 'dashboard_executivo',
+        ]),
       },
       {
         id: 'operadores',

@@ -233,7 +233,7 @@ export function Inventario() {
   const podeGestao = temPermissao(operador, 'inventario_gestao')
   const podeDivergencias = temPermissao(operador, 'inventario_divergencias')
   const podeCargaInicial = temPermissao(operador, 'inventario_carga_inicial')
-  const podeGestaoOuCarga = podeGestao || podeDivergencias || podeCargaInicial
+  const podeGestaoOuCarga = podeGestao || podeCargaInicial
   const podeCarga = podeCargaInicial || podeGestao || Number(operador?.is_adm) === 1
 
   const [aba, setAba] = useState('ciclico') // ciclico | geral | carga | ciclos | log
@@ -283,7 +283,7 @@ export function Inventario() {
       navigate('/inventario/coletor', { replace: true })
       return
     }
-    if (podeGestaoOuCarga) {
+    if (podeGestaoOuCarga || podeDivergencias) {
       if (!podeGestao && !podeDivergencias && podeCargaInicial) {
         setAba('carga')
       }

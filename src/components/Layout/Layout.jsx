@@ -181,6 +181,23 @@ function TopBar({ sidebarRecolhida = false, onToggleSidebar, onAbrirBuscaRapida 
             </button>
           )}
           <span className="titlebar__title">WMSphere - Tricarnes</span>
+          {!isApiEnabled() && (
+            <span
+              title="ATENÇÃO: Este aplicativo está conectado ao banco LEGADO (Turso) e NÃO sincroniza com a nuvem. Abra https://wms-erp-cow3.vercel.app no navegador."
+              style={{
+                fontSize: 10,
+                fontWeight: 800,
+                letterSpacing: '0.04em',
+                padding: '2px 8px',
+                borderRadius: 6,
+                background: 'rgba(239, 68, 68, 0.22)',
+                color: '#fca5a5',
+                border: '1px solid rgba(239, 68, 68, 0.65)',
+              }}
+            >
+              ⚠️ BANCO ANTIGO (TURSO) — USE wms-erp-cow3.vercel.app
+            </span>
+          )}
           {isAmbienteTesteLocal() && (
             <span
               title="Você está no banco local de testes. Nada aqui afeta o estoque em produção."

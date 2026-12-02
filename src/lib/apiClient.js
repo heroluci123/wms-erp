@@ -4,9 +4,20 @@
  */
 import { useAppStore } from '../store/appStore'
 
+const PROD_DEFAULT_API = 'https://wms-erp-api.onrender.com'
+
 const RAW_ENV_API = (() => {
   try {
-    return (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
+    const fromEnv = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
+    if (fromEnv) return fromEnv
+    if (typeof window !== 'undefined') {
+      const h = (window.location.hostname || '').toLowerCase()
+      const isElectron = typeof window.wmsAPI?.db !== 'undefined'
+      if (!isElectron && (h.endsWith('.vercel.app') || h.endsWith('.netlify.app'))) {
+        return PROD_DEFAULT_API
+      }
+    }
+    return ''
   } catch {
     return ''
   }

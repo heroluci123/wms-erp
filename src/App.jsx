@@ -130,15 +130,15 @@ function App() {
           <Route path="portal-cliente" element={<RequirePermissao allowCliente={true} element={<PortalCliente />} />} />
           <Route path="estoque" element={<RequirePermissao permissoes={['estoque_enderecos']} element={<EstoqueEnderecos />} />} />
           <Route path="recebimento" element={<RequirePermissao permissoes={['recebimento', 'recebimento_consultar']} element={<Recebimento />} />} />
-          <Route path="compras" element={<RequirePermissao permissoes={['compras', 'recebimento']} element={<Compras />} />} />
-          <Route path="governanca-perdas" element={<RequirePermissao permissoes={['compras', 'fornecedores', 'recebimento', 'estoque_enderecos', 'consulta_estoque', 'relatorios_estoque', 'dashboard_executivo', 'varejo_acougue', 'financeiro']} element={<GovernancaPerdas />} />} />
+          <Route path="compras" element={<RequirePermissao permissoes={['compras']} element={<Compras />} />} />
+          <Route path="governanca-perdas" element={<RequirePermissao permissoes={['compras', 'relatorios_estoque', 'dashboard_executivo', 'financeiro']} element={<GovernancaPerdas />} />} />
           <Route path="movimentacao" element={<RequirePermissao permissoes={['movimentacao', 'movimentacao_consultar']} element={<Movimentacao />} />} />
           <Route path="mapa-producao" element={<RequirePermissao permissoes={['mapa_producao', 'producao_criar_op']} element={<MapaProducao />} />} />
           <Route path="producao" element={<RequirePermissao permissoes={['retorno_producao', 'producao_entrada', 'producao_saida', 'producao_criar_op']} element={<Producao />} />} />
           <Route path="desmembramento" element={<RequirePermissao permissoes={['desmembramento']} element={<Desmembramento />} />} />
           <Route path="reimpressao" element={<RequirePermissao permissoes={['reimpressao']} element={<ReimpressaoEtiquetas />} />} />
           <Route path="taras" element={<RequirePermissao permissoes={['taras']} element={<Taras />} />} />
-          <Route path="pendencias" element={<RequirePermissao allowCliente={false} element={<CentralPendencias />} />} />
+          <Route path="pendencias" element={<RequirePermissao permissoes={['pedidos', 'financeiro', 'financeiro_pedidos', 'compras', 'producao_criar_op', 'roteirizacao', 'dashboard_executivo']} element={<CentralPendencias />} />} />
           <Route path="whatsapp-inbox" element={<RequirePermissao permissoes={['whatsapp_inbox', 'pedidos']} element={<WhatsappInbox />} />} />
           <Route path="pedidos" element={<RequirePermissao permissoes={['pedidos', 'financeiro_pedidos']} element={<Pedidos />} />} />
           <Route path="forca-vendas" element={<RequirePermissao permissoes={['pedidos', 'financeiro_pedidos', 'clientes', 'vendedores']} element={<ForcaVendasMobile />} />} />
@@ -151,8 +151,8 @@ function App() {
           <Route path="tabelas-preco" element={<RequirePermissao permissoes={['varejo_acougue', 'pdv_caixa', 'produtos', 'pedidos', 'parametros_comerciais']} element={<TabelasPreco />} />} />
           <Route path="emporio" element={<RequirePermissao permissoes={['varejo_acougue', 'pdv_caixa', 'compras']} element={<EmporioEstoque />} />} />
           <Route path="loja" element={<Navigate to="/gerenciador-acougue" replace />} />
-          <Route path="interunidades" element={<RequirePermissao permissoes={['interunidades', 'movimentacao', 'fiscal', 'varejo_acougue']} element={<Interunidades />} />} />
-          <Route path="insumos-coleta" element={<RequirePermissao permissoes={['insumos_coleta', 'compras', 'varejo_acougue', 'producao_entrada']} element={<InsumosColeta />} />} />
+          <Route path="interunidades" element={<RequirePermissao permissoes={['interunidades', 'fiscal', 'varejo_acougue']} element={<Interunidades />} />} />
+          <Route path="insumos-coleta" element={<RequirePermissao permissoes={['insumos_coleta', 'compras', 'varejo_acougue']} element={<InsumosColeta />} />} />
           <Route path="financeiro" element={<RequirePermissao permissoes={['financeiro', 'financeiro_pedidos']} element={<Financeiro />} />} />
           <Route path="dre" element={<RequirePermissao permissoes={['financeiro', 'financeiro_pedidos', 'dashboard_executivo']} element={<DreGerencial />} />} />
           <Route path="roteirizacao" element={<RequirePermissao permissoes={['roteirizacao', 'roteirizacao_carregamento', 'pedidos', 'saida', 'expedicao', 'transportadoras']} element={<Roteirizacao />} />} />
@@ -172,15 +172,15 @@ function App() {
           <Route path="/consulta-estoque" element={<RequirePermissao permissoes={['consulta_estoque']} element={<ConsultaEstoque />} />} />
           <Route path="/consulta-endereco" element={<RequirePermissao permissoes={['consulta_endereco']} element={<ConsultaEndereco />} />} />
           <Route path="/relatorios" element={<RequirePermissao permissoes={['relatorios_producao', 'relatorios_estoque']} allowCliente={true} element={<Relatorios />} />} />
-          <Route path="estoque-minimo" element={<RequirePermissao permissoes={['consulta_estoque', 'relatorios_estoque']} element={<EstoqueMinimo />} />} />
+          <Route path="estoque-minimo" element={<RequirePermissao permissoes={['relatorios_estoque', 'compras', 'dashboard_executivo']} element={<EstoqueMinimo />} />} />
           <Route path="clientes" element={<RequirePermissao permissoes={['clientes', 'pedidos', 'financeiro_pedidos']} element={<Clientes />} />} />
-          <Route path="fornecedores" element={<RequirePermissao permissoes={['fornecedores', 'recebimento']} element={<Fornecedores />} />} />
+          <Route path="fornecedores" element={<RequirePermissao permissoes={['fornecedores']} element={<Fornecedores />} />} />
           <Route path="vendedores" element={<RequirePermissao permissoes={['vendedores', 'operadores']} element={<Vendedores />} />} />
           <Route path="transportadoras" element={<RequirePermissao permissoes={['transportadoras']} element={<TransportadorasRotas />} />} />
           <Route path="tipos-veiculo" element={<RequirePermissao permissoes={['transportadoras', 'roteirizacao']} element={<TiposVeiculo />} />} />
           <Route path="filiais" element={<RequirePermissao permissoes={['empresas_filiais']} element={<EmpresasFiliais />} />} />
           <Route path="parametros-comerciais" element={<RequirePermissao permissoes={['parametros_comerciais']} element={<ParametrosComerciais />} />} />
-          <Route path="golive-manual" element={<RequirePermissao allowCliente={false} element={<ManualGoLive />} />} />
+          <Route path="golive-manual" element={<RequirePermissao permissoes={['dashboard_executivo', 'operadores', 'empresas_filiais', 'configurar_sistema']} element={<ManualGoLive />} />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />

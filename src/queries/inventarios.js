@@ -252,6 +252,33 @@ export async function registrarContagem({
   }
 }
 
+export async function registrarContagemLote({ inventario_id, contagens = [] }) {
+  if (!Array.isArray(contagens) || contagens.length === 0) return { success: true }
+  if (isApiEnabled()) {
+    try {
+      return await apiRequest('/api/inventario/contagem-lote', {
+        method: 'POST',
+        body: { inventario_id, contagens },
+      })
+    } catch (err) {
+      // Fallback caso o servidor ainda não tenha o endpoint de lote
+      if (err?.status === 404) {
+        for (const c of contagens) {
+          const r = await registrarContagem(c)
+          if (r && r.success === false) return r
+        }
+        return { success: true }
+      }
+      return { success: false, error: err.message }
+    }
+  }
+  for (const c of contagens) {
+    const r = await registrarContagem(c)
+    if (r && r.success === false) return r
+  }
+  return { success: true }
+}
+
 export async function recontarItem(item_id) {
   if (isApiEnabled()) {
     try {
@@ -645,33 +672,63 @@ export async function criar({ tipo_filtro, identificador_filtro }) {
     const inventario_id = result.lastInsertRowid.toString()
     let saldos = []
     if (tipo_filtro === 'Curva') {
-      const { rows } = await tx.execute({
+      const { rows: cxRows } = await tx.execute({
         sql: `
-        SELECT NULL as ean_caixa, ep.endereco, ep.produto_id, ep.lote, ep.validade, ep.qtd_caixas, ep.qtd_kg
-        FROM estoque_posicao ep
-        JOIN produtos p ON p.id = ep.produto_id
-        WHERE p.status_curva = ? AND ep.qtd_caixas > 0
-          AND ep.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
-        ORDER BY ep.endereco, p.descricao
+        SELECT ec.ean_caixa, ec.endereco, ec.produto_id, COALESCE(ec.lote, '') as lote, ec.validade, 1 as qtd_caixas, COALESCE(ec.peso_kg, 0) as qtd_kg
+        FROM estoque_caixas ec
+        JOIN produtos p ON p.id = ec.produto_id
+        WHERE p.status_curva = ? AND ec.status = 'DISPONIVEL'
+          AND ec.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
+        ORDER BY ec.endereco, p.descricao, ec.ean_caixa
       `, args: [identificador_filtro] })
-      saldos = rows
+      if (cxRows.length > 0) {
+        saldos = cxRows
+      } else {
+        const { rows } = await tx.execute({
+          sql: `
+          SELECT NULL as ean_caixa, ep.endereco, ep.produto_id, ep.lote, ep.validade, ep.qtd_caixas, ep.qtd_kg
+          FROM estoque_posicao ep
+          JOIN produtos p ON p.id = ep.produto_id
+          WHERE p.status_curva = ? AND ep.qtd_caixas > 0
+            AND ep.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
+          ORDER BY ep.endereco, p.descricao
+        `, args: [identificador_filtro] })
+        saldos = rows
+      }
     } else if (tipo_filtro === 'Rua') {
       const pVazio = await getProdutoVazio(tx)
-      const { rows } = await tx.execute({
+      const { rows: locRows } = await tx.execute({
         sql: `
-        SELECT l.endereco, 
-               NULL as ean_caixa,
-               IFNULL(ep.produto_id, ?) as produto_id, 
-               IFNULL(ep.lote, '') as lote, 
-               ep.validade, 
-               IFNULL(ep.qtd_caixas, 0) as qtd_caixas, 
-               IFNULL(ep.qtd_kg, 0) as qtd_kg
-        FROM locais l
-        LEFT JOIN estoque_posicao ep ON ep.endereco = l.endereco AND ep.qtd_caixas > 0
-        WHERE l.endereco LIKE ? AND l.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
-        ORDER BY l.endereco
-      `, args: [pVazio, identificador_filtro + '%'] })
-      saldos = rows
+        SELECT endereco FROM locais
+        WHERE endereco LIKE ? AND endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
+        ORDER BY endereco
+      `, args: [identificador_filtro + '%'] })
+      const { rows: cxRows } = await tx.execute({
+        sql: `
+        SELECT ec.ean_caixa, ec.endereco, ec.produto_id, COALESCE(ec.lote, '') as lote, ec.validade, 1 as qtd_caixas, COALESCE(ec.peso_kg, 0) as qtd_kg
+        FROM estoque_caixas ec
+        WHERE ec.status = 'DISPONIVEL' AND ec.endereco LIKE ?
+          AND ec.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
+        ORDER BY ec.endereco, ec.ean_caixa
+      `, args: [identificador_filtro + '%'] })
+      const cxPorEnd = new Map()
+      for (const c of cxRows) {
+        if (!cxPorEnd.has(c.endereco)) cxPorEnd.set(c.endereco, [])
+        cxPorEnd.get(c.endereco).push(c)
+      }
+      for (const l of locRows) {
+        const cxs = cxPorEnd.get(l.endereco) || []
+        if (cxs.length > 0) {
+          saldos.push(...cxs)
+        } else {
+          const { rows: posRows } = await tx.execute({
+            sql: `SELECT NULL as ean_caixa, endereco, produto_id, COALESCE(lote, '') as lote, validade, qtd_caixas, qtd_kg FROM estoque_posicao WHERE endereco = ? AND qtd_caixas > 0`,
+            args: [l.endereco]
+          })
+          if (posRows.length > 0) saldos.push(...posRows)
+          else saldos.push({ ean_caixa: null, endereco: l.endereco, produto_id: pVazio, lote: '', validade: null, qtd_caixas: 0, qtd_kg: 0 })
+        }
+      }
     }
 
     if (saldos.length === 0) throw new Error('Nenhum item ou endereço encontrado para os critérios selecionados.')
@@ -720,20 +777,36 @@ export async function criarGeral({ nome, zonas = [] }) {
 
     for (const zona of zonas) {
       const pVazio = await getProdutoVazio(tx)
-      const { rows: saldos } = await tx.execute({
-        sql: `
-        SELECT l.endereco, 
-               NULL as ean_caixa,
-               IFNULL(ep.produto_id, ?) as produto_id, 
-               IFNULL(ep.lote, '') as lote, 
-               ep.validade, 
-               IFNULL(ep.qtd_caixas, 0) as qtd_caixas, 
-               IFNULL(ep.qtd_kg, 0) as qtd_kg
-        FROM locais l
-        LEFT JOIN estoque_posicao ep ON ep.endereco = l.endereco AND ep.qtd_caixas > 0
-        WHERE l.endereco LIKE ? AND l.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
-        ORDER BY l.endereco
-      `, args: [pVazio, zona + '%'] })
+      const { rows: locRows } = await tx.execute({
+        sql: `SELECT endereco FROM locais WHERE endereco LIKE ? AND endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO') ORDER BY endereco`,
+        args: [zona + '%']
+      })
+      const { rows: cxRows } = await tx.execute({
+        sql: `SELECT ec.ean_caixa, ec.endereco, ec.produto_id, COALESCE(ec.lote, '') as lote, ec.validade, 1 as qtd_caixas, COALESCE(ec.peso_kg, 0) as qtd_kg
+              FROM estoque_caixas ec
+              WHERE ec.status = 'DISPONIVEL' AND ec.endereco LIKE ? AND ec.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
+              ORDER BY ec.endereco, ec.ean_caixa`,
+        args: [zona + '%']
+      })
+      const cxPorEnd = new Map()
+      for (const c of cxRows) {
+        if (!cxPorEnd.has(c.endereco)) cxPorEnd.set(c.endereco, [])
+        cxPorEnd.get(c.endereco).push(c)
+      }
+      const saldos = []
+      for (const l of locRows) {
+        const cxs = cxPorEnd.get(l.endereco) || []
+        if (cxs.length > 0) {
+          saldos.push(...cxs)
+        } else {
+          const { rows: posRows } = await tx.execute({
+            sql: `SELECT NULL as ean_caixa, endereco, produto_id, COALESCE(lote, '') as lote, validade, qtd_caixas, qtd_kg FROM estoque_posicao WHERE endereco = ? AND qtd_caixas > 0`,
+            args: [l.endereco]
+          })
+          if (posRows.length > 0) saldos.push(...posRows)
+          else saldos.push({ ean_caixa: null, endereco: l.endereco, produto_id: pVazio, lote: '', validade: null, qtd_caixas: 0, qtd_kg: 0 })
+        }
+      }
 
       const zonaRes = await tx.execute({ sql: `INSERT INTO inventario_zonas (inventario_id, nome_zona) VALUES (?, ?)`, args: [inventario_id, zona] })
       

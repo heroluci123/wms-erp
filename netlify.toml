@@ -4,6 +4,7 @@
 
 [build.environment]
   NODE_VERSION = "20"
+  VITE_API_URL = "https://wms-erp-api.onrender.com"
 
 [[redirects]]
   from = "/*"

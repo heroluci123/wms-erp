@@ -422,49 +422,122 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
               status: 'Aberta',
             })
             const prefixPattern = `${zona}%`
-            const saldos = await tx.execute(sql`
-              SELECT l.endereco,
-                     COALESCE(ep.produto_id, ${pVazio}) AS produto_id,
-                     COALESCE(ep.lote, '') AS lote,
-                     ep.validade,
-                     COALESCE(ep.qtd_caixas, 0) AS qtd_caixas,
-                     COALESCE(ep.qtd_kg, 0) AS qtd_kg
-              FROM locais l
-              LEFT JOIN estoque_posicao ep
-                ON ep.tenant_id = ${ctx.tenantId}
-               AND ep.filial_id = ${ctx.filialId}
-               AND ep.endereco = l.endereco
-               AND ep.qtd_caixas > 0
-              WHERE l.tenant_id = ${ctx.tenantId}
-                AND l.filial_id = ${ctx.filialId}
-                AND l.endereco LIKE ${prefixPattern}
-                AND l.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
-              ORDER BY l.endereco
-            `)
-
-            const rows = saldos.rows as Array<{
-              endereco: string
-              produto_id: string
-              lote: string
-              validade: string | null
-              qtd_caixas: string
-              qtd_kg: string
-            }>
-            if (rows.length > 0) {
-              await tx.insert(inventarioItens).values(
-                rows.map((s) => ({
-                  id: uuidv7(),
-                  tenantId: ctx.tenantId,
-                  inventarioId: id,
-                  endereco: s.endereco,
-                  produtoId: s.produto_id,
-                  lote: s.lote || '',
-                  validade: s.validade || null,
-                  qtdSistemaCaixas: String(toNum(s.qtd_caixas, 0)),
-                  qtdSistemaKg: toDec(toNum(s.qtd_kg, 0), 3),
-                  statusItem: 'Pendente',
-                })),
+            const locRows = await tx
+              .select({ endereco: locais.endereco })
+              .from(locais)
+              .where(
+                and(
+                  eq(locais.tenantId, ctx.tenantId),
+                  eq(locais.filialId, ctx.filialId),
+                  eq(locais.ativo, 1),
+                  sql`${locais.endereco} LIKE ${prefixPattern}`,
+                  sql`${locais.endereco} NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')`,
+                ),
               )
+              .orderBy(locais.endereco)
+
+            const cxRows = await tx
+              .select({
+                eanCaixa: estoqueCaixas.eanCaixa,
+                endereco: estoqueCaixas.endereco,
+                produtoId: estoqueCaixas.produtoId,
+                lote: estoqueCaixas.lote,
+                validade: estoqueCaixas.validade,
+                pesoKg: estoqueCaixas.pesoKg,
+              })
+              .from(estoqueCaixas)
+              .where(
+                and(
+                  eq(estoqueCaixas.tenantId, ctx.tenantId),
+                  eq(estoqueCaixas.filialId, ctx.filialId),
+                  eq(estoqueCaixas.status, 'DISPONIVEL'),
+                  sql`${estoqueCaixas.endereco} LIKE ${prefixPattern}`,
+                  sql`${estoqueCaixas.endereco} NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')`,
+                ),
+              )
+              .orderBy(estoqueCaixas.endereco, estoqueCaixas.eanCaixa)
+
+            const cxPorEnd = new Map<string, typeof cxRows>()
+            for (const c of cxRows) {
+              const endKey = String(c.endereco || '').trim()
+              if (!endKey) continue
+              const list = cxPorEnd.get(endKey) || []
+              list.push(c)
+              cxPorEnd.set(endKey, list)
+            }
+
+            const itensZona: Array<typeof inventarioItens.$inferInsert> = []
+            for (const l of locRows) {
+              const cxs = cxPorEnd.get(l.endereco) || []
+              if (cxs.length > 0) {
+                for (const c of cxs) {
+                  itensZona.push({
+                    id: uuidv7(),
+                    tenantId: ctx.tenantId,
+                    inventarioId: id,
+                    eanCaixa: c.eanCaixa,
+                    endereco: String(c.endereco || l.endereco),
+                    produtoId: c.produtoId,
+                    lote: c.lote || '',
+                    validade: c.validade || null,
+                    qtdSistemaCaixas: '1',
+                    qtdSistemaKg: toDec(toNum(c.pesoKg, 0), 3),
+                    statusItem: 'Pendente',
+                  })
+                }
+              } else {
+                const posRows = await tx
+                  .select({
+                    produtoId: estoquePosicao.produtoId,
+                    lote: estoquePosicao.lote,
+                    validade: estoquePosicao.validade,
+                    qtdCaixas: estoquePosicao.qtdCaixas,
+                    qtdKg: estoquePosicao.qtdKg,
+                  })
+                  .from(estoquePosicao)
+                  .where(
+                    and(
+                      eq(estoquePosicao.tenantId, ctx.tenantId),
+                      eq(estoquePosicao.filialId, ctx.filialId),
+                      eq(estoquePosicao.endereco, l.endereco),
+                      sql`${estoquePosicao.qtdCaixas} > 0`,
+                    ),
+                  )
+                if (posRows.length > 0) {
+                  for (const s of posRows) {
+                    itensZona.push({
+                      id: uuidv7(),
+                      tenantId: ctx.tenantId,
+                      inventarioId: id,
+                      eanCaixa: null,
+                      endereco: l.endereco,
+                      produtoId: s.produtoId,
+                      lote: s.lote || '',
+                      validade: s.validade || null,
+                      qtdSistemaCaixas: String(toNum(s.qtdCaixas, 0)),
+                      qtdSistemaKg: toDec(toNum(s.qtdKg, 0), 3),
+                      statusItem: 'Pendente',
+                    })
+                  }
+                } else {
+                  itensZona.push({
+                    id: uuidv7(),
+                    tenantId: ctx.tenantId,
+                    inventarioId: id,
+                    eanCaixa: null,
+                    endereco: l.endereco,
+                    produtoId: pVazio,
+                    lote: '',
+                    validade: null,
+                    qtdSistemaCaixas: '0',
+                    qtdSistemaKg: '0.000',
+                    statusItem: 'Pendente',
+                  })
+                }
+              }
+            }
+            if (itensZona.length > 0) {
+              await tx.insert(inventarioItens).values(itensZona)
             }
           }
           return id
@@ -519,6 +592,7 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
         })
 
         let saldos: Array<{
+          ean_caixa: string | null
           endereco: string
           produto_id: string
           lote: string
@@ -528,61 +602,172 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
         }> = []
 
         if (tipoFiltro === 'Curva') {
-          const rows = await tx
+          const cxRows = await tx
             .select({
-              endereco: estoquePosicao.endereco,
-              produto_id: estoquePosicao.produtoId,
-              lote: estoquePosicao.lote,
-              validade: estoquePosicao.validade,
-              qtd_caixas: estoquePosicao.qtdCaixas,
-              qtd_kg: estoquePosicao.qtdKg,
+              ean_caixa: estoqueCaixas.eanCaixa,
+              endereco: estoqueCaixas.endereco,
+              produto_id: estoqueCaixas.produtoId,
+              lote: estoqueCaixas.lote,
+              validade: estoqueCaixas.validade,
+              peso_kg: estoqueCaixas.pesoKg,
             })
-            .from(estoquePosicao)
-            .innerJoin(produtos, eq(produtos.id, estoquePosicao.produtoId))
+            .from(estoqueCaixas)
+            .innerJoin(produtos, eq(produtos.id, estoqueCaixas.produtoId))
             .where(
               and(
-                eq(estoquePosicao.tenantId, ctx.tenantId),
-                eq(estoquePosicao.filialId, ctx.filialId),
+                eq(estoqueCaixas.tenantId, ctx.tenantId),
+                eq(estoqueCaixas.filialId, ctx.filialId),
+                eq(estoqueCaixas.status, 'DISPONIVEL'),
                 eq(produtos.statusCurva, identFiltro),
-                sql`${estoquePosicao.qtdCaixas} > 0 AND ${estoquePosicao.endereco} NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')`,
+                sql`${estoqueCaixas.endereco} NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')`,
               ),
             )
-            .orderBy(estoquePosicao.endereco, produtos.descricao)
-          saldos = rows.map((r) => ({
-            ...r,
-            qtd_caixas: toNum(r.qtd_caixas, 0),
-            qtd_kg: toNum(r.qtd_kg, 0),
-          }))
+            .orderBy(estoqueCaixas.endereco, produtos.descricao, estoqueCaixas.eanCaixa)
+
+          if (cxRows.length > 0) {
+            saldos = cxRows
+              .filter((r) => Boolean(r.endereco))
+              .map((r) => ({
+                ean_caixa: r.ean_caixa,
+                endereco: String(r.endereco || ''),
+                produto_id: r.produto_id,
+                lote: r.lote || '',
+                validade: r.validade || null,
+                qtd_caixas: 1,
+                qtd_kg: toNum(r.peso_kg, 0),
+              }))
+          } else {
+            const rows = await tx
+              .select({
+                endereco: estoquePosicao.endereco,
+                produto_id: estoquePosicao.produtoId,
+                lote: estoquePosicao.lote,
+                validade: estoquePosicao.validade,
+                qtd_caixas: estoquePosicao.qtdCaixas,
+                qtd_kg: estoquePosicao.qtdKg,
+              })
+              .from(estoquePosicao)
+              .innerJoin(produtos, eq(produtos.id, estoquePosicao.produtoId))
+              .where(
+                and(
+                  eq(estoquePosicao.tenantId, ctx.tenantId),
+                  eq(estoquePosicao.filialId, ctx.filialId),
+                  eq(produtos.statusCurva, identFiltro),
+                  sql`${estoquePosicao.qtdCaixas} > 0 AND ${estoquePosicao.endereco} NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')`,
+                ),
+              )
+              .orderBy(estoquePosicao.endereco, produtos.descricao)
+            saldos = rows.map((r) => ({
+              ean_caixa: null,
+              ...r,
+              qtd_caixas: toNum(r.qtd_caixas, 0),
+              qtd_kg: toNum(r.qtd_kg, 0),
+            }))
+          }
         } else {
           const pVazio = await buscarProdutoVazio(tx, ctx.tenantId)
           const pattern = `${identFiltro}%`
-          const res = await tx.execute(sql`
-            SELECT l.endereco,
-                   COALESCE(ep.produto_id, ${pVazio}) AS produto_id,
-                   COALESCE(ep.lote, '') AS lote,
-                   ep.validade,
-                   COALESCE(ep.qtd_caixas, 0) AS qtd_caixas,
-                   COALESCE(ep.qtd_kg, 0) AS qtd_kg
-            FROM locais l
-            LEFT JOIN estoque_posicao ep
-              ON ep.tenant_id = ${ctx.tenantId}
-             AND ep.filial_id = ${ctx.filialId}
-             AND ep.endereco = l.endereco
-             AND ep.qtd_caixas > 0
-            WHERE l.tenant_id = ${ctx.tenantId}
-              AND l.filial_id = ${ctx.filialId}
-              AND l.endereco LIKE ${pattern}
-              AND l.endereco NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')
-            ORDER BY l.endereco
-          `)
-          saldos = (res.rows as Array<Record<string, unknown>>).map((r) => ({
-            endereco: String(r.endereco),
-            produto_id: String(r.produto_id),
-            lote: String(r.lote || ''),
-            validade: (r.validade as string) || null,
-            qtd_caixas: toNum(r.qtd_caixas, 0),
-            qtd_kg: toNum(r.qtd_kg, 0),
-          }))
+          const locRows = await tx
+            .select({ endereco: locais.endereco })
+            .from(locais)
+            .where(
+              and(
+                eq(locais.tenantId, ctx.tenantId),
+                eq(locais.filialId, ctx.filialId),
+                eq(locais.ativo, 1),
+                sql`${locais.endereco} LIKE ${pattern}`,
+                sql`${locais.endereco} NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')`,
+              ),
+            )
+            .orderBy(locais.endereco)
+
+          const cxRows = await tx
+            .select({
+              ean_caixa: estoqueCaixas.eanCaixa,
+              endereco: estoqueCaixas.endereco,
+              produto_id: estoqueCaixas.produtoId,
+              lote: estoqueCaixas.lote,
+              validade: estoqueCaixas.validade,
+              peso_kg: estoqueCaixas.pesoKg,
+            })
+            .from(estoqueCaixas)
+            .where(
+              and(
+                eq(estoqueCaixas.tenantId, ctx.tenantId),
+                eq(estoqueCaixas.filialId, ctx.filialId),
+                eq(estoqueCaixas.status, 'DISPONIVEL'),
+                sql`${estoqueCaixas.endereco} LIKE ${pattern}`,
+                sql`${estoqueCaixas.endereco} NOT IN ('REC', 'EXPEDICAO', 'SAIDA', 'PERDIDO')`,
+              ),
+            )
+            .orderBy(estoqueCaixas.endereco, estoqueCaixas.eanCaixa)
+
+          const cxPorEnd = new Map<string, typeof cxRows>()
+          for (const c of cxRows) {
+            const endKey = String(c.endereco || '').trim()
+            if (!endKey) continue
+            const list = cxPorEnd.get(endKey) || []
+            list.push(c)
+            cxPorEnd.set(endKey, list)
+          }
+
+          for (const l of locRows) {
+            const cxs = cxPorEnd.get(l.endereco) || []
+            if (cxs.length > 0) {
+              for (const c of cxs) {
+                saldos.push({
+                  ean_caixa: c.ean_caixa,
+                  endereco: String(c.endereco || l.endereco),
+                  produto_id: c.produto_id,
+                  lote: c.lote || '',
+                  validade: c.validade || null,
+                  qtd_caixas: 1,
+                  qtd_kg: toNum(c.peso_kg, 0),
+                })
+              }
+            } else {
+              const posRows = await tx
+                .select({
+                  produto_id: estoquePosicao.produtoId,
+                  lote: estoquePosicao.lote,
+                  validade: estoquePosicao.validade,
+                  qtd_caixas: estoquePosicao.qtdCaixas,
+                  qtd_kg: estoquePosicao.qtdKg,
+                })
+                .from(estoquePosicao)
+                .where(
+                  and(
+                    eq(estoquePosicao.tenantId, ctx.tenantId),
+                    eq(estoquePosicao.filialId, ctx.filialId),
+                    eq(estoquePosicao.endereco, l.endereco),
+                    sql`${estoquePosicao.qtdCaixas} > 0`,
+                  ),
+                )
+              if (posRows.length > 0) {
+                for (const s of posRows) {
+                  saldos.push({
+                    ean_caixa: null,
+                    endereco: l.endereco,
+                    produto_id: s.produto_id,
+                    lote: s.lote || '',
+                    validade: s.validade || null,
+                    qtd_caixas: toNum(s.qtd_caixas, 0),
+                    qtd_kg: toNum(s.qtd_kg, 0),
+                  })
+                }
+              } else {
+                saldos.push({
+                  ean_caixa: null,
+                  endereco: l.endereco,
+                  produto_id: pVazio,
+                  lote: '',
+                  validade: null,
+                  qtd_caixas: 0,
+                  qtd_kg: 0,
+                })
+              }
+            }
+          }
         }
 
         if (saldos.length === 0) {
@@ -594,6 +779,7 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
             id: uuidv7(),
             tenantId: ctx.tenantId,
             inventarioId: invId,
+            eanCaixa: s.ean_caixa,
             endereco: s.endereco,
             produtoId: s.produto_id,
             lote: s.lote,
@@ -872,6 +1058,112 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
       })
 
       return { success: true }
+    },
+  )
+
+  app.post(
+    '/api/inventario/contagem-lote',
+    { preHandler: requirePermission(['inventario_coletor', 'inventario_gestao', 'inventario_carga_inicial']) },
+    async (req) => {
+      const ctx = req.authCtx!
+      const body = req.body as {
+        inventario_id?: string
+        contagens?: Array<{
+          item_id: string
+          qtd_contada_caixas: number
+          qtd_contada_kg: number
+          validade_informada?: string | null
+          peso_bruto_contado_kg?: number | null
+          tara_id?: string | null
+          tara_kg?: number | null
+          data_producao_contada?: string | null
+          lote_contado?: string | null
+          qtd_pecas_contada?: number | null
+        }>
+      }
+      const lista = Array.isArray(body.contagens) ? body.contagens : []
+      if (lista.length === 0) return { success: true, atualizados: 0 }
+
+      const invIdsAfetados = new Set<string>()
+      let atualizados = 0
+
+      await conn.db.transaction(async (tx) => {
+        for (const c of lista) {
+          const itemId = parseUuidOrBadRequest(c.item_id, 'item_id')
+          const [item] = await tx
+            .select()
+            .from(inventarioItens)
+            .where(and(eq(inventarioItens.id, itemId), eq(inventarioItens.tenantId, ctx.tenantId)))
+            .limit(1)
+          if (!item) continue
+
+          invIdsAfetados.add(item.inventarioId)
+          const contCx = toNum(c.qtd_contada_caixas, 0)
+          const sistCx = toNum(item.qtdSistemaCaixas, 0)
+          const isOk = Math.abs(contCx - sistCx) < 0.001
+          const statusItem = isOk ? 'OK' : 'Aguardando Ajuste'
+
+          const valNorm = normalizarDataIso(c.validade_informada) || item.validadeContada || item.validade
+          const dataProdNorm = normalizarDataIso(c.data_producao_contada) || item.dataProducaoContada
+          const loteFinal = String(
+            c.lote_contado || (dataProdNorm ? gerarLotePorData(dataProdNorm) : item.lote) || '',
+          ).trim()
+          const pecasContadas =
+            c.qtd_pecas_contada != null && toNum(c.qtd_pecas_contada) > 0
+              ? Math.trunc(toNum(c.qtd_pecas_contada))
+              : item.qtdPecasContada
+          const { taraId, taraKg } = await resolverTaraPeso(tx, ctx.tenantId, c.tara_id, c.tara_kg)
+
+          await tx
+            .update(inventarioItens)
+            .set({
+              qtdContadaCaixas: String(contCx),
+              qtdContadaKg: toDec(toNum(c.qtd_contada_kg, 0), 3),
+              validadeContada: valNorm,
+              pesoBrutoContadoKg:
+                c.peso_bruto_contado_kg != null
+                  ? toDec(toNum(c.peso_bruto_contado_kg, 0), 3)
+                  : item.pesoBrutoContadoKg,
+              taraId: taraId ?? item.taraId,
+              taraKg: c.tara_kg != null ? toDec(taraKg, 3) : item.taraKg,
+              dataProducaoContada: dataProdNorm,
+              lote: loteFinal || item.lote,
+              qtdPecasContada: pecasContadas,
+              statusItem,
+              dataContagem: new Date(),
+            })
+            .where(eq(inventarioItens.id, itemId))
+          atualizados++
+        }
+
+        for (const invId of invIdsAfetados) {
+          const [pend] = await tx
+            .select({ cnt: sql<number>`COUNT(*)::int` })
+            .from(inventarioItens)
+            .where(
+              and(
+                eq(inventarioItens.inventarioId, invId),
+                sql`${inventarioItens.statusItem} IN ('Pendente', '2ª Contagem', '3ª Contagem')`,
+              ),
+            )
+          if (Number(pend?.cnt || 0) === 0) {
+            const [div] = await tx
+              .select({ cnt: sql<number>`COUNT(*)::int` })
+              .from(inventarioItens)
+              .where(and(eq(inventarioItens.inventarioId, invId), eq(inventarioItens.statusItem, 'Aguardando Ajuste')))
+            const novoStatus = Number(div?.cnt || 0) > 0 ? 'Aguardando Ajuste' : 'Finalizado OK'
+            await tx
+              .update(inventarios)
+              .set({
+                status: novoStatus,
+                dataFinalizacao: novoStatus === 'Finalizado OK' ? new Date() : undefined,
+              })
+              .where(eq(inventarios.id, invId))
+          }
+        }
+      })
+
+      return { success: true, atualizados }
     },
   )
 
@@ -1157,7 +1449,8 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
           }
         }
 
-        if (eansContados.size > 0) {
+        if (eansContados.size > 0 || itensEnd.some((x) => Boolean(x.item.eanCaixa))) {
+          const eansNormContados = new Set(Array.from(eansContados).map((e) => e.replace(/^0+/, '')))
           const caixasSistema = await tx
             .select({ id: estoqueCaixas.id, eanCaixa: estoqueCaixas.eanCaixa })
             .from(estoqueCaixas)
@@ -1170,7 +1463,7 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
               ),
             )
           for (const cx of caixasSistema) {
-            if (!eansContados.has(cx.eanCaixa.trim())) {
+            if (!eansNormContados.has(cx.eanCaixa.trim().replace(/^0+/, ''))) {
               await tx
                 .update(estoqueCaixas)
                 .set({ endereco: 'PERDIDO', status: 'BLOQUEADO', updatedAt: new Date() })

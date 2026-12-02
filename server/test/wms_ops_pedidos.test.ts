@@ -1316,3 +1316,117 @@ test('WMS Parte 2F: Titulo Automatico no Pedido, Desconto (% e R$) + Obs NF-e re
     await conn.close()
   }
 })
+
+test('WMS Parte 2G: Inventario Ciclico por Caixa (EAN/SSCC) sem falsas sobras/perdas + contagem-lote atomica', async () => {
+  const { conn, app, headers, mpId, taraId } = await setupBaseApp()
+  try {
+    // Criar enderecos 1R-01-1 e 1R-02-1
+    for (const end of ['1R-01-1', '1R-02-1']) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/cadastros/locais',
+        headers,
+        payload: { endereco: end, capacidade_max_caixas: 50, tipo_armazenamento: 'FRIO' },
+      })
+      assert.equal(r.statusCode, 201)
+    }
+
+    // Receber 2 caixas em 1R-01-1 e 2 caixas em 1R-02-1
+    const eansOrig1 = ['0025732001005897', '0025732002005897']
+    const eansOrig2 = ['0025732003005897', '0025732004005897']
+    const idsOrig2: string[] = []
+    for (const ean of eansOrig1) {
+      const rec = await app.inject({
+        method: 'POST',
+        url: '/api/recebimento/caixa',
+        headers,
+        payload: {
+          ean_caixa: ean,
+          produto_id: mpId,
+          endereco: '1R-01-1',
+          data_producao: '2026-12-01',
+          validade: '2027-10-21',
+          peso_bruto_kg: 21.0,
+          tara_id: taraId,
+          tara_kg: 1.0,
+        },
+      })
+      assert.equal(rec.statusCode, 201, rec.body)
+    }
+    for (const ean of eansOrig2) {
+      const rec = await app.inject({
+        method: 'POST',
+        url: '/api/recebimento/caixa',
+        headers,
+        payload: {
+          ean_caixa: ean,
+          produto_id: mpId,
+          endereco: '1R-02-1',
+          data_producao: '2026-12-01',
+          validade: '2027-10-28',
+          peso_bruto_kg: 19.0,
+          tara_id: taraId,
+          tara_kg: 1.0,
+        },
+      })
+      assert.equal(rec.statusCode, 201, rec.body)
+      idsOrig2.push(rec.json().caixa.id)
+    }
+
+    // Transferir todas as caixas de 1R-02-1 para 1R-01-1
+    const mov = await app.inject({
+      method: 'POST',
+      url: '/api/movimentacao/caixas',
+      headers,
+      payload: { caixas_ids: idsOrig2, destino: '1R-01-1' },
+    })
+    assert.equal(mov.statusCode, 200, mov.body)
+
+    // Abrir inventario ciclico em 1R-01-1
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/inventario',
+      headers,
+      payload: { tipo: 'Ciclico', tipo_filtro: 'Rua', identificador_filtro: '1R-01-1' },
+    })
+    assert.equal(invRes.statusCode, 201, invRes.body)
+    const invId = invRes.json().inventario_id as string
+
+    // Verificar snapshot caixa-a-caixa com ean_caixa preenchido
+    const itensRes = await app.inject({ method: 'GET', url: `/api/inventario/${invId}/itens`, headers })
+    assert.equal(itensRes.statusCode, 200)
+    const itens = itensRes.json().data as Array<any>
+    assert.equal(itens.length, 4, 'Deve gerar 1 linha por caixa disponivel em 1R-01-1')
+    for (const it of itens) {
+      assert.ok(it.ean_caixa, 'Cada linha do snapshot deve possuir ean_caixa preenchido')
+      assert.equal(Number(it.qtd_sistema_caixas), 1)
+    }
+
+    // Contar todas as 4 caixas via contagem-lote -> deve fechar 100% OK sem divergencias!
+    const loteRes = await app.inject({
+      method: 'POST',
+      url: '/api/inventario/contagem-lote',
+      headers,
+      payload: {
+        inventario_id: invId,
+        contagens: itens.map((it) => ({
+          item_id: it.id,
+          qtd_contada_caixas: 1,
+          qtd_contada_kg: Number(it.qtd_sistema_kg),
+          validade_informada: it.validade,
+        })),
+      },
+    })
+    assert.equal(loteRes.statusCode, 200, loteRes.body)
+    assert.equal(loteRes.json().atualizados, 4)
+
+    const invAfter = await app.inject({ method: 'GET', url: `/api/inventario/${invId}`, headers })
+    assert.equal(invAfter.json().data.status, 'Finalizado OK')
+
+    const iraRes = await app.inject({ method: 'GET', url: `/api/inventario/${invId}/ira`, headers })
+    assert.equal(iraRes.json().ira_geral, 100)
+  } finally {
+    await app.close()
+    await conn.close()
+  }
+})

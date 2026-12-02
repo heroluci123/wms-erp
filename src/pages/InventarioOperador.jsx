@@ -11,6 +11,9 @@ import { CadastroEanModal } from '../components/shared/CadastroEanModal.jsx'
 import PesagemTaraFields, { resolverTaraSelecionada } from '../components/shared/PesagemTaraFields.jsx'
 import { hojeIsoLocal, validarPesagemTara, fmtKg2 } from '../utils/rastreabilidade.js'
 
+// Normaliza EAN/SSCC removendo espaços e zeros à esquerda (consistente com LTRIM no backend)
+const normEan = (v) => String(v || '').trim().replace(/^0+/, '')
+
 // ─── Badge de status de item ────────────────────────────────────────────────
 const StatusBadge = ({ status }) => {
   const cores = {
@@ -282,7 +285,9 @@ export function InventarioOperador() {
 
       if (caixaNoEstoque) {
         const chave = `${eanBipado}__${caixaNoEstoque.validade || ''}`
-        const jaExisteNaContagem = contagemLocal.find(c => c.chave === chave)
+        const jaExisteNaContagem = contagemLocal.find(
+          c => c.chave === chave || (c.codigo && normEan(c.codigo) === normEan(eanBipado))
+        )
         if (jaExisteNaContagem) {
           toastWarning('Atenção', 'Esta caixa já foi bipada nesta contagem!')
           return
@@ -293,12 +298,12 @@ export function InventarioOperador() {
         if (isApiEnabled()) {
           const todosItens = await inventariosQueries.listarItens(inventarioAtivo.id)
           jaOk = todosItens.some(
-            (it) => String(it.ean_caixa || '').trim() === String(eanBipado).trim() && it.status_item === 'OK'
+            (it) => it.ean_caixa && normEan(it.ean_caixa) === normEan(eanBipado) && it.status_item === 'OK'
           )
         } else {
           const { db } = await import('../lib/db.js')
           const { rows } = await db.execute({
-            sql: `SELECT id FROM inventario_itens WHERE inventario_id = ? AND ean_caixa = ? AND status_item = 'OK' LIMIT 1`,
+            sql: `SELECT id FROM inventario_itens WHERE inventario_id = ? AND LTRIM(COALESCE(ean_caixa, ''), '0') = LTRIM(?, '0') AND status_item = 'OK' LIMIT 1`,
             args: [inventarioAtivo.id, eanBipado]
           })
           jaOk = rows.length > 0
@@ -352,7 +357,20 @@ export function InventarioOperador() {
 
   // ─── Helper: registrar caixa SSCC já conhecida na contagem local ──────────
   const registrarNaContagem = async ({ eanBipado, produto, caixaNoEstoque, chave }) => {
-    const itemMatch = itensDoEndereco.find(i => i.ean_caixa === eanBipado)
+    let itemMatch = itensDoEndereco.find(
+      i => i.ean_caixa && normEan(i.ean_caixa) === normEan(eanBipado)
+    )
+    // Fallback para inventários legados criados por posição agregada (ean_caixa NULL)
+    if (!itemMatch) {
+      const valBox = String(caixaNoEstoque.validade || '').substring(0, 10)
+      const agregados = itensDoEndereco.filter(
+        i => !i.ean_caixa && String(i.codigo || '').toUpperCase() !== 'VAZIO' && String(i.produto_id) === String(produto.id)
+      )
+      itemMatch =
+        agregados.find(i => String(i.validade || '').substring(0, 10) === valBox) ||
+        agregados[0] ||
+        null
+    }
     let item_id
     if (itemMatch) {
       item_id = itemMatch.id
@@ -372,10 +390,13 @@ export function InventarioOperador() {
       })
       if (!res.success) { toastError('Erro', res.error); return }
       item_id = res.item_id
-      setItensDoEndereco(prev => [...prev, {
-        ...produto, id: item_id, ean_caixa: eanBipado,
-        validade: caixaNoEstoque.validade, endereco: enderecoAtual
-      }])
+      setItensDoEndereco(prev => [
+        ...prev.filter(i => String(i.codigo || '').toUpperCase() !== 'VAZIO'),
+        {
+          ...produto, id: item_id, ean_caixa: eanBipado,
+          validade: caixaNoEstoque.validade, endereco: enderecoAtual
+        }
+      ])
     }
 
     setContagemLocal(prev => [...prev, {
@@ -592,7 +613,19 @@ export function InventarioOperador() {
       return
     }
 
-    const itemMatch = itensDoEndereco.find(i => i.ean_caixa === itemAtual.codigo)
+    let itemMatch = itensDoEndereco.find(
+      i => i.ean_caixa && normEan(i.ean_caixa) === normEan(itemAtual.codigo)
+    )
+    if (!itemMatch) {
+      const valNorm = String(val || '').substring(0, 10)
+      const agregados = itensDoEndereco.filter(
+        i => !i.ean_caixa && String(i.codigo || '').toUpperCase() !== 'VAZIO' && String(i.produto_id) === String(itemAtual.produto_id)
+      )
+      itemMatch =
+        agregados.find(i => String(i.validade || '').substring(0, 10) === valNorm) ||
+        agregados[0] ||
+        null
+    }
     let item_id
     if (itemMatch) {
       item_id = itemMatch.id
@@ -604,13 +637,13 @@ export function InventarioOperador() {
           jaContada = todosItens.some(
             (it) =>
               String(it.endereco || '').toUpperCase().trim() === String(enderecoAtual || '').toUpperCase().trim() &&
-              String(it.ean_caixa || '').trim() === String(itemAtual.codigo || '').trim() &&
+              it.ean_caixa && normEan(it.ean_caixa) === normEan(itemAtual.codigo) &&
               it.status_item === 'OK'
           )
         } else {
           const { db } = await import('../lib/db.js')
           const { rows } = await db.execute({
-            sql: `SELECT id FROM inventario_itens WHERE inventario_id = ? AND endereco = ? AND ean_caixa = ? AND status_item = 'OK' LIMIT 1`,
+            sql: `SELECT id FROM inventario_itens WHERE inventario_id = ? AND endereco = ? AND LTRIM(COALESCE(ean_caixa, ''), '0') = LTRIM(?, '0') AND status_item = 'OK' LIMIT 1`,
             args: [inventarioAtivo.id, enderecoAtual, itemAtual.codigo]
           })
           jaContada = rows.length > 0
@@ -637,7 +670,10 @@ export function InventarioOperador() {
       })
       if (!res.success) return toastError('Erro', res.error)
       item_id = res.item_id
-      setItensDoEndereco(prev => [...prev, { ...itemAtual, id: item_id, validade: val, lote }])
+      setItensDoEndereco(prev => [
+        ...prev.filter(i => String(i.codigo || '').toUpperCase() !== 'VAZIO'),
+        { ...itemAtual, id: item_id, ean_caixa: itemAtual.codigo, validade: val, lote }
+      ])
     }
 
     setContagemLocal(prev => [...prev, {
@@ -682,49 +718,65 @@ export function InventarioOperador() {
 
       const countedIds = groupedCounted.map(c => c.item_id)
       const uncounted = itensDoEndereco
-        .filter(i => !countedIds.includes(i.id))
+        .filter(i => {
+          if (countedIds.includes(i.id)) return false
+          // Se bipou alguma caixa no endereço, o placeholder VAZIO já foi removido no servidor
+          if (groupedCounted.length > 0 && String(i.codigo || '').toUpperCase() === 'VAZIO') return false
+          return true
+        })
         .map(i => ({ item_id: i.id, caixas: 0, kg: 0, validade: i.validade_contada || i.validade }))
 
-      await Promise.all(
-        [...groupedCounted, ...uncounted].map(c => inventariosQueries.registrarContagem({
-          item_id: c.item_id,
-          qtd_contada_caixas: c.caixas,
-          qtd_contada_kg: c.kg,
-          validade_informada: c.validade,
-          peso_bruto_contado_kg: c.peso_bruto_kg ?? null,
-          tara_id: c.tara_id ?? null,
-          tara_kg: c.tara_kg ?? 0,
-          data_producao_contada: c.data_producao ?? null,
-          lote_contado: c.lote ?? null,
-          qtd_pecas_contada: c.qtd_pecas ?? null,
-        }))
-      )
+      const contagensPayload = [...groupedCounted, ...uncounted].map(c => ({
+        item_id: c.item_id,
+        qtd_contada_caixas: c.caixas,
+        qtd_contada_kg: c.kg,
+        validade_informada: c.validade,
+        peso_bruto_contado_kg: c.peso_bruto_kg ?? null,
+        tara_id: c.tara_id ?? null,
+        tara_kg: c.tara_kg ?? 0,
+        data_producao_contada: c.data_producao ?? null,
+        lote_contado: c.lote ?? null,
+        qtd_pecas_contada: c.qtd_pecas ?? null,
+      }))
 
-      // Registrar caixas SSCC no estoque com peso bruto, tara, líquido, peças e lote automático
-      const caixasSSCC = contagemLocal
-        .filter(c => c.codigo && c.codigo.length >= 8)
-        .map(c => ({
-          ean_caixa: c.codigo,
-          produto_id: c.produto_id,
-          endereco: enderecoAtual,
-          validade: c.validade,
-          data_producao: c.data_producao || null,
-          lote: c.lote || '',
-          peso_kg: c.kg / (c.caixas || 1),
-          peso_bruto_kg: c.peso_bruto_kg ?? null,
-          tara_id: c.tara_id ?? null,
-          tara_kg: c.tara_kg ?? 0,
-          qtd_pecas: c.qtd_pecas ?? null,
-          origem_tipo: 'INVENTARIO',
-          operador_cadastro_nome: operador?.nome || 'Inventário',
-        }))
-      if (caixasSSCC.length > 0) {
-        await estoqueQueries.inserirCaixasCargaInicial(caixasSSCC)
+      if (contagensPayload.length > 0) {
+        const resLote = await inventariosQueries.registrarContagemLote({
+          inventario_id: inventarioAtivo.id,
+          contagens: contagensPayload,
+        })
+        if (resLote && resLote.success === false) {
+          throw new Error(resLote.error || 'Falha ao salvar contagem do endereço.')
+        }
+      }
+
+      // Na Carga Inicial, já registra as caixas SSCC no estoque imediatamente;
+      // nos inventários Cíclico/Geral, a efetivação ocorre na conciliação aprovada pelo gestor.
+      const isCarga = inventarioAtivo?.tipo === 'CargaInicial'
+      if (isCarga) {
+        const caixasSSCC = contagemLocal
+          .filter(c => c.codigo && c.codigo.length >= 8)
+          .map(c => ({
+            ean_caixa: c.codigo,
+            produto_id: c.produto_id,
+            endereco: enderecoAtual,
+            validade: c.validade,
+            data_producao: c.data_producao || null,
+            lote: c.lote || '',
+            peso_kg: c.kg / (c.caixas || 1),
+            peso_bruto_kg: c.peso_bruto_kg ?? null,
+            tara_id: c.tara_id ?? null,
+            tara_kg: c.tara_kg ?? 0,
+            qtd_pecas: c.qtd_pecas ?? null,
+            origem_tipo: 'INVENTARIO',
+            operador_cadastro_nome: operador?.nome || 'Inventário',
+          }))
+        if (caixasSSCC.length > 0) {
+          await estoqueQueries.inserirCaixasCargaInicial(caixasSSCC)
+        }
       }
 
       toastSuccess('Endereço Finalizado', `${enderecoAtual} registrado com sucesso.`)
 
-      const isCarga = inventarioAtivo?.tipo === 'CargaInicial'
       if (isCarga) {
         setContagemLocal([])
         setEnderecoAtual('')
