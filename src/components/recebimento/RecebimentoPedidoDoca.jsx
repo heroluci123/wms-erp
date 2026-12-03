@@ -13,12 +13,16 @@ import {
   Scale,
   ScanBarcode,
   Settings2,
+  Tag,
   Thermometer,
+  Trash2,
   AlertTriangle,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react'
 import { useAppStore } from '../../store/appStore'
+import { gerarIdempotencyKey } from '../../lib/apiClient'
 import { comprasQueries } from '../../queries/compras'
 import * as movimentacoesQueries from '../../queries/movimentacoes.js'
 import { tarasQueries } from '../../queries/taras.js'
@@ -32,6 +36,24 @@ import { fmtDataBR, fmtKg2, hojeIsoLocal, validarPesagemTara } from '../../utils
 
 const fmtKg = (v) =>
   `${Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 3 })} kg`
+
+const MOTIVOS_EXCLUSAO_CAIXA = [
+  {
+    id: 'Pesagem errada',
+    titulo: 'Pesagem errada',
+    descricao: 'Peso bruto, tara ou peso líquido informado incorretamente.',
+  },
+  {
+    id: 'Etiqueta não pertence ao produto selecionado',
+    titulo: 'Etiqueta não pertence ao produto selecionado',
+    descricao: 'Código de barras bipado ou lançado no produto/corte errado deste pedido.',
+  },
+  {
+    id: 'Preenchimento incorreto',
+    titulo: 'Preenchimento incorreto',
+    descricao: 'Data de produção, validade, lote ou quantidade de peças preenchidos errados.',
+  },
+]
 
 export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   const { operador, toastSuccess, toastError, toastWarning, confirmar } = useAppStore()
@@ -76,6 +98,7 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   })
   const [metaPesagem, setMetaPesagem] = useState(null)
   const [salvandoCaixa, setSalvandoCaixa] = useState(false)
+  const salvandoCaixaRef = useRef(false)
   const pesoBrutoRef = useRef(null)
 
   // Balança Serial (Pesagem Automática)
@@ -86,11 +109,27 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   const balancaConnRef = useRef(null)
   const ultimoPesoAutoRef = useRef(0)
 
-  // Bipagem TXT
+  // Bipagem (.TXT ou Cadastro Direto com EAN físico)
+  const [subModoBipagem, setSubModoBipagem] = useState('TXT') // 'TXT' | 'DIRETO'
   const [scanTxt, setScanTxt] = useState('')
   const [bipandoTxt, setBipandoTxt] = useState(false)
+  const bipandoTxtRef = useRef(false)
   const [preCaixasFornecedor, setPreCaixasFornecedor] = useState([])
   const scanTxtRef = useRef(null)
+
+  // Cadastro Direto por EAN físico da etiqueta
+  const [scanDireto, setScanDireto] = useState('')
+  const [eanDiretoConfirmado, setEanDiretoConfirmado] = useState('')
+  const [imprimirNoCadastroDireto, setImprimirNoCadastroDireto] = useState(false)
+  const scanDiretoRef = useRef(null)
+  const pesoBrutoDiretoRef = useRef(null)
+
+  // Modal interno de exclusão de caixa recebida (com motivo obrigatório)
+  const [caixaParaExcluir, setCaixaParaExcluir] = useState(null)
+  const [motivoExclusao, setMotivoExclusao] = useState('')
+  const [obsExclusao, setObsExclusao] = useState('')
+  const [excluindoCaixa, setExcluindoCaixa] = useState(false)
+  const excluindoCaixaRef = useRef(false)
 
   // Temperaturas por item { [itemId]: string }
   const [tempEdits, setTempEdits] = useState({})
@@ -175,7 +214,11 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
       return rec <= 0 || rec < sol * (1 - tolPct / 100)
     })
     setItemAtivoId(primeiroPendente?.id || pc.itens?.[0]?.id || '')
-    setModoDoca((pc.txt_disponiveis_fornecedor || 0) > 0 ? 'BIPAGEM' : 'MANUAL')
+    const temTxt = (pc.txt_disponiveis_fornecedor || 0) > 0
+    setModoDoca(temTxt ? 'BIPAGEM' : 'MANUAL')
+    setSubModoBipagem(temTxt ? 'TXT' : 'DIRETO')
+    setScanDireto('')
+    setEanDiretoConfirmado('')
   }
 
   // Ordenação automática: Pendentes no topo -> Concluídos (dentro de >= 100% - tolPct) descem para baixo!
@@ -251,10 +294,14 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   }
 
   const handleGravarCaixaPesada = useCallback(
-    async (pesoBrutoOverride = null) => {
+    async (pesoBrutoOverride = null, { eanCustom = null, imprimirAutoOverride = null } = {}) => {
+      if (salvandoCaixaRef.current) return
       if (!pcDetalhe || !itemAtivo) {
         return toastWarning('Selecione um item', 'Clique em um produto pendente do Pedido acima.')
       }
+      const isCadastroDireto = Boolean(eanCustom && String(eanCustom).trim())
+      const eanEnviar = isCadastroDireto ? String(eanCustom).trim() : 'AUTO'
+
       const brutoUsar = pesoBrutoOverride != null ? pesoBrutoOverride : boxData.peso_bruto
       const taraModo = boxData.tara_modo === 'MANUAL' ? 'MANUAL' : 'CADASTRADA'
       const taraAtual = taraModo === 'CADASTRADA' ? resolverTaraSelecionada(taras, boxData.tara_id) : null
@@ -273,10 +320,11 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
       if (!valid.ok) return toastWarning('Dados da Caixa', valid.erro)
 
       const loteFinal = String(boxData.lote || '').trim() || valid.lote
+      salvandoCaixaRef.current = true
       setSalvandoCaixa(true)
       try {
         const res = await movimentacoesQueries.receberCaixaSerializada({
-          ean_caixa: 'AUTO',
+          ean_caixa: eanEnviar,
           produto_id: itemAtivo.produto_id,
           palete_id: paleteId || null,
           pedido_compra_id: pcDetalhe.id,
@@ -293,16 +341,23 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
           endereco: enderecoDoca || 'REC',
           operador_id: operador?.id,
           operador_nome: operador?.nome || 'Sistema',
+          idempotencyKey: gerarIdempotencyKey(isCadastroDireto ? 'rec-dir' : 'rec-cx'),
         })
         if (!res.success) return toastError('Erro ao gravar caixa', res.error)
 
         toastSuccess(
-          'Caixa Registrada ✅',
+          isCadastroDireto ? 'Caixa Cadastrada c/ EAN Original ✅' : 'Caixa Registrada ✅',
           `${itemAtivo.produto_descricao} • Líq ${fmtKg2(valid.peso_liquido_kg)} • EAN ${res.caixa.ean_caixa}`,
         )
         setBoxData((prev) => ({ ...prev, peso_bruto: '' }))
 
-        if (cfgEstacao.imprimirAutoAoSalvar) {
+        if (isCadastroDireto) {
+          setEanDiretoConfirmado('')
+          setScanDireto('')
+        }
+
+        const deveImprimir = imprimirAutoOverride != null ? imprimirAutoOverride : cfgEstacao.imprimirAutoAoSalvar
+        if (deveImprimir) {
           const impRes = await despacharImpressaoEtiqueta([res.caixa], {
             onAbrirModal: (ets) => setEtiquetaPreview(ets),
           })
@@ -312,12 +367,15 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
         }
 
         await recarregarPcAberto(pcDetalhe.id)
-        if (modoDoca === 'MANUAL') {
+        if (isCadastroDireto) {
+          setTimeout(() => scanDiretoRef.current?.focus(), 70)
+        } else if (modoDoca === 'MANUAL') {
           setTimeout(() => pesoBrutoRef.current?.focus(), 70)
         }
       } catch (err) {
         toastError('Erro na pesagem', err.message)
       } finally {
+        salvandoCaixaRef.current = false
         setSalvandoCaixa(false)
       }
     },
@@ -370,15 +428,17 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
 
   const handleBiparModoTxt = async (e) => {
     e?.preventDefault()
+    if (bipandoTxtRef.current) return
     const cod = String(scanTxt || '').trim()
     if (!cod) return
     if (txtDisponiveisFornecedor <= 0) {
       setScanTxt('')
       return toastError(
         'Sem TXT pré-importado',
-        `Este fornecedor (${pcDetalhe.fornecedor_nome}) não possui etiquetas TXT pendentes no banco. Use Pesagem Manual ou Balança, ou importe os arquivos TXT em Compras.`,
+        `Este fornecedor (${pcDetalhe.fornecedor_nome}) não possui etiquetas TXT pendentes no banco. Use Cadastro Direto (EAN Físico), Pesagem Manual ou importe os arquivos TXT em Compras.`,
       )
     }
+    bipandoTxtRef.current = true
     setBipandoTxt(true)
     try {
       const res = await comprasQueries.biparPreCaixa({
@@ -397,8 +457,69 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
     } catch (err) {
       toastError('Erro na bipagem TXT', err.message)
     } finally {
+      bipandoTxtRef.current = false
       setBipandoTxt(false)
       setTimeout(() => scanTxtRef.current?.focus(), 60)
+    }
+  }
+
+  const handleConfirmarEanDireto = (e) => {
+    e?.preventDefault()
+    const cod = String(scanDireto || '').trim()
+    if (!cod) return
+    if (!itemAtivo) {
+      return toastWarning('Selecione um produto', 'Clique no produto desejado na lista à esquerda antes de bipar a caixa.')
+    }
+    const norm = cod.replace(/^0+/, '')
+    const jaExiste = (pcDetalhe?.caixas_bipadas || []).some(
+      (c) => String(c.ean_caixa || '').trim() === cod || String(c.ean_caixa || '').trim().replace(/^0+/, '') === norm,
+    )
+    if (jaExiste) {
+      setScanDireto('')
+      setTimeout(() => scanDiretoRef.current?.focus(), 60)
+      return toastError('EAN já lançado neste pedido', `A caixa "${cod}" já está nas Caixas Recebidas deste pedido.`)
+    }
+    setEanDiretoConfirmado(cod)
+    setTimeout(() => pesoBrutoDiretoRef.current?.focus(), 70)
+  }
+
+  const abrirModalExcluirCaixa = (caixa) => {
+    setCaixaParaExcluir(caixa)
+    setMotivoExclusao('')
+    setObsExclusao('')
+  }
+
+  const handleConfirmarExclusaoCaixa = async (e) => {
+    e?.preventDefault()
+    if (excluindoCaixaRef.current || !caixaParaExcluir || !pcDetalhe) return
+    if (!motivoExclusao) {
+      return toastWarning('Selecione o motivo', 'Escolha o motivo da exclusão para registrar na auditoria.')
+    }
+    excluindoCaixaRef.current = true
+    setExcluindoCaixa(true)
+    try {
+      const res = await movimentacoesQueries.removerCaixaSerializada(
+        caixaParaExcluir.id,
+        operador?.id,
+        operador?.nome || 'Operador',
+        { motivo: motivoExclusao, observacao: obsExclusao },
+      )
+      if (!res.success) {
+        return toastError('Não foi possível excluir a caixa', res.error || 'Falha ao estornar caixa recebida.')
+      }
+      toastSuccess(
+        'Caixa Excluída do Recebimento ✅',
+        `EAN ${caixaParaExcluir.ean_caixa} (${fmtKg(caixaParaExcluir.peso_kg)}) estornado • Motivo: ${motivoExclusao}.`,
+      )
+      setCaixaParaExcluir(null)
+      setMotivoExclusao('')
+      setObsExclusao('')
+      await recarregarPcAberto(pcDetalhe.id)
+    } catch (err) {
+      toastError('Erro ao excluir caixa', err.message)
+    } finally {
+      excluindoCaixaRef.current = false
+      setExcluindoCaixa(false)
     }
   }
 
@@ -836,8 +957,10 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                 className={`btn btn--sm ${modoDoca === 'BIPAGEM' ? 'btn--primary' : 'btn--ghost'}`}
                 style={{ flex: 1, minWidth: 165, justifyContent: 'center' }}
                 onClick={() => {
+                  const proxSub = txtDisponiveisFornecedor > 0 ? 'TXT' : 'DIRETO'
                   setModoDoca('BIPAGEM')
-                  setTimeout(() => scanTxtRef.current?.focus(), 60)
+                  setSubModoBipagem(proxSub)
+                  setTimeout(() => (proxSub === 'TXT' ? scanTxtRef.current?.focus() : scanDiretoRef.current?.focus()), 60)
                 }}
               >
                 <ScanBarcode size={15} /> 3. Bipagem (.TXT: {txtDisponiveisFornecedor})
@@ -936,64 +1059,243 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
               </div>
             )}
 
-            {/* MODO 3: BIPAGEM VIA BANCO UNIVERSAL DE TXT DO FORNECEDOR */}
+            {/* MODO 3: BIPAGEM (.TXT OU CADASTRO DIRETO POR EAN FÍSICO) */}
             {modoDoca === 'BIPAGEM' && (
               <div className="flex flex-col gap-12">
-                {txtDisponiveisFornecedor === 0 ? (
-                  <div className="p-12 rounded flex items-center gap-10 text-xs font-bold" style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.4)', color: '#fca5a5' }}>
-                    <AlertTriangle size={18} />
-                    <div>
-                      Este fornecedor ({pcDetalhe.fornecedor_nome}) não possui arquivos TXT pré-importados pendentes.
-                      Importe os arquivos `.txt` na tela <strong>Compras</strong> ou utilize <strong>Pesagem Manual / Balança</strong>.
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-10 rounded text-xs" style={{ background: 'rgba(6,182,212,0.1)', border: '1px solid rgba(6,182,212,0.35)' }}>
-                    <strong className="text-cyan">Banco Universal TXT Ativo ({pcDetalhe.fornecedor_nome}):</strong>{' '}
-                    <strong>{txtDisponiveisFornecedor}</strong> caixa(s) disponíveis no pool do fornecedor.
-                  </div>
-                )}
-
-                <form onSubmit={handleBiparModoTxt} className="flex gap-8 items-center">
-                  <input
-                    ref={scanTxtRef}
-                    type="text"
-                    className="form-input form-input--scanner"
-                    style={{ flex: 1 }}
-                    placeholder="Bipe o código de barras da caixa (TXT) e pressione Enter..."
-                    value={scanTxt}
-                    onChange={(e) => setScanTxt(e.target.value)}
-                    disabled={bipandoTxt}
-                  />
-                  <button type="submit" className="btn btn--primary" disabled={bipandoTxt}>
-                    <Barcode size={16} /> {bipandoTxt ? 'Validando...' : 'Bipar Caixa'}
+                {/* Alternador entre Bipagem TXT e Cadastro Direto por EAN Físico */}
+                <div
+                  className="flex gap-6 p-4 rounded"
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border)' }}
+                >
+                  <button
+                    type="button"
+                    className={`btn btn--sm ${subModoBipagem === 'TXT' ? 'btn--info' : 'btn--ghost'}`}
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    onClick={() => {
+                      setSubModoBipagem('TXT')
+                      setTimeout(() => scanTxtRef.current?.focus(), 60)
+                    }}
+                  >
+                    <Barcode size={14} /> Via Arquivo .TXT ({txtDisponiveisFornecedor})
                   </button>
-                </form>
+                  <button
+                    type="button"
+                    className={`btn btn--sm ${subModoBipagem === 'DIRETO' ? 'btn--primary' : 'btn--ghost'}`}
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    onClick={() => {
+                      setSubModoBipagem('DIRETO')
+                      setTimeout(() => (eanDiretoConfirmado ? pesoBrutoDiretoRef.current?.focus() : scanDiretoRef.current?.focus()), 60)
+                    }}
+                  >
+                    <Tag size={14} /> Cadastro Direto (EAN Físico)
+                  </button>
+                </div>
 
-                {preCaixasFornecedor.length > 0 && (
-                  <div className="table-wrap" style={{ maxHeight: 210, overflowY: 'auto' }}>
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>EAN TXT</th>
-                          <th>Produto</th>
-                          <th style={{ textAlign: 'right' }}>Peso Líq.</th>
-                          <th style={{ textAlign: 'right' }}>Peças</th>
-                          <th>Lote / Validade</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {preCaixasFornecedor.slice(0, 60).map((cx) => (
-                          <tr key={cx.id}>
-                            <td className="font-mono text-cyan font-bold">{cx.ean_caixa}</td>
-                            <td className="text-sm">{cx.produto_codigo} — {cx.produto_descricao}</td>
-                            <td style={{ textAlign: 'right' }} className="font-mono font-bold">{fmtKg(cx.peso_liquido_kg)}</td>
-                            <td style={{ textAlign: 'right' }}>{cx.qtd_pecas ?? '-'}</td>
-                            <td className="text-xs font-mono">{cx.lote || '-'} • {fmtDataBR(cx.validade)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                {subModoBipagem === 'TXT' ? (
+                  <>
+                    {txtDisponiveisFornecedor === 0 ? (
+                      <div
+                        className="p-12 rounded flex justify-between items-center flex-wrap gap-10 text-xs font-bold"
+                        style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.4)', color: '#fca5a5' }}
+                      >
+                        <div className="flex items-center gap-10" style={{ flex: '1 1 260px' }}>
+                          <AlertTriangle size={18} className="shrink-0" />
+                          <div>
+                            Este fornecedor ({pcDetalhe.fornecedor_nome}) não possui arquivos TXT pré-importados pendentes.
+                            Importe os arquivos `.txt` em <strong>Compras</strong> ou use o <strong>Cadastro Direto (EAN Físico)</strong> para bipar a etiqueta da caixa.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn--primary btn--sm"
+                          onClick={() => {
+                            setSubModoBipagem('DIRETO')
+                            setTimeout(() => scanDiretoRef.current?.focus(), 60)
+                          }}
+                        >
+                          <Tag size={14} /> Usar Cadastro Direto
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="p-10 rounded text-xs" style={{ background: 'rgba(6,182,212,0.1)', border: '1px solid rgba(6,182,212,0.35)' }}>
+                        <strong className="text-cyan">Banco Universal TXT Ativo ({pcDetalhe.fornecedor_nome}):</strong>{' '}
+                        <strong>{txtDisponiveisFornecedor}</strong> caixa(s) disponíveis no pool do fornecedor.
+                      </div>
+                    )}
+
+                    <form onSubmit={handleBiparModoTxt} className="flex gap-8 items-center">
+                      <input
+                        ref={scanTxtRef}
+                        type="text"
+                        className="form-input form-input--scanner"
+                        style={{ flex: 1 }}
+                        placeholder="Bipe o código de barras da caixa (TXT) e pressione Enter..."
+                        value={scanTxt}
+                        onChange={(e) => setScanTxt(e.target.value)}
+                        disabled={bipandoTxt}
+                      />
+                      <button type="submit" className="btn btn--primary" disabled={bipandoTxt}>
+                        <Barcode size={16} /> {bipandoTxt ? 'Validando...' : 'Bipar Caixa'}
+                      </button>
+                    </form>
+
+                    {preCaixasFornecedor.length > 0 && (
+                      <div className="table-wrap" style={{ maxHeight: 210, overflowY: 'auto' }}>
+                        <table className="table">
+                          <thead>
+                            <tr>
+                              <th>EAN TXT</th>
+                              <th>Produto</th>
+                              <th style={{ textAlign: 'right' }}>Peso Líq.</th>
+                              <th style={{ textAlign: 'right' }}>Peças</th>
+                              <th>Lote / Validade</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {preCaixasFornecedor.slice(0, 60).map((cx) => (
+                              <tr key={cx.id}>
+                                <td className="font-mono text-cyan font-bold">{cx.ean_caixa}</td>
+                                <td className="text-sm">{cx.produto_codigo} — {cx.produto_descricao}</td>
+                                <td style={{ textAlign: 'right' }} className="font-mono font-bold">{fmtKg(cx.peso_liquido_kg)}</td>
+                                <td style={{ textAlign: 'right' }}>{cx.qtd_pecas ?? '-'}</td>
+                                <td className="text-xs font-mono">{cx.lote || '-'} • {fmtDataBR(cx.validade)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex flex-col gap-10">
+                    {itemAtivo ? (
+                      <div
+                        className="p-8 rounded flex justify-between items-center flex-wrap gap-8"
+                        style={{ background: 'rgba(56,189,248,0.1)', border: '1px solid rgba(56,189,248,0.35)' }}
+                      >
+                        <div>
+                          <span className="text-xs text-cyan uppercase font-bold">Item Ativo:</span>{' '}
+                          <strong className="text-sm">{itemAtivo.produto_codigo} — {itemAtivo.produto_descricao}</strong>
+                        </div>
+                        <span className="text-xs font-mono font-bold text-warning">
+                          Falta: {fmtKg(itemAtivo.faltaKg)} (de {fmtKg(itemAtivo.sol)})
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="p-10 rounded text-xs text-warning" style={{ background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.35)' }}>
+                        Selecione um produto do pedido na coluna à esquerda para iniciar o cadastro direto.
+                      </div>
+                    )}
+
+                    {!eanDiretoConfirmado ? (
+                      <div className="flex flex-col gap-8">
+                        <form onSubmit={handleConfirmarEanDireto} className="flex gap-8 items-center">
+                          <input
+                            ref={scanDiretoRef}
+                            type="text"
+                            className="form-input form-input--scanner"
+                            style={{ flex: 1 }}
+                            placeholder="Bipe o código de barras (EAN) original da caixa física e pressione Enter..."
+                            value={scanDireto}
+                            onChange={(e) => setScanDireto(e.target.value)}
+                            disabled={!itemAtivo}
+                          />
+                          <button type="submit" className="btn btn--primary" disabled={!itemAtivo || !scanDireto.trim()}>
+                            <ScanBarcode size={16} /> Ler Etiqueta
+                          </button>
+                        </form>
+                        <div className="text-xs text-muted">
+                          Sem arquivo `.txt`? Bipe a etiqueta que já veio na caixa — o sistema mantém o <strong>EAN original</strong> e abre logo abaixo a tara, peso, peças, data e validade para gravar direto.
+                        </div>
+                      </div>
+                    ) : (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          handleGravarCaixaPesada(null, {
+                            eanCustom: eanDiretoConfirmado,
+                            imprimirAutoOverride: imprimirNoCadastroDireto,
+                          })
+                        }}
+                        className="flex flex-col gap-10"
+                      >
+                        <div
+                          className="p-10 rounded flex justify-between items-center flex-wrap gap-8"
+                          style={{ background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.45)' }}
+                        >
+                          <div className="flex items-center gap-8 flex-wrap">
+                            <span className="badge badge--success">EAN Original Bipado</span>
+                            <strong className="font-mono text-sm text-cyan">{eanDiretoConfirmado}</strong>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            disabled={salvandoCaixa}
+                            onClick={() => {
+                              setEanDiretoConfirmado('')
+                              setScanDireto('')
+                              setTimeout(() => scanDiretoRef.current?.focus(), 60)
+                            }}
+                          >
+                            <X size={14} /> Trocar EAN
+                          </button>
+                        </div>
+
+                        <PesagemTaraFields
+                          taras={taras}
+                          value={boxData}
+                          onChange={(next, meta) => {
+                            setBoxData(next)
+                            setMetaPesagem(meta)
+                          }}
+                          permitirTaraManual
+                          permitirLoteManual
+                          pesoBrutoRef={pesoBrutoDiretoRef}
+                          onEnterPesoBruto={() =>
+                            handleGravarCaixaPesada(null, {
+                              eanCustom: eanDiretoConfirmado,
+                              imprimirAutoOverride: imprimirNoCadastroDireto,
+                            })
+                          }
+                        />
+
+                        <div className="flex justify-between items-center flex-wrap gap-8 pt-4">
+                          <label className="flex items-center gap-6 text-xs cursor-pointer text-muted">
+                            <input
+                              type="checkbox"
+                              checked={imprimirNoCadastroDireto}
+                              onChange={(e) => setImprimirNoCadastroDireto(e.target.checked)}
+                            />
+                            Imprimir etiqueta Zebra ao salvar (opcional — caixa já tem etiqueta física)
+                          </label>
+                          <div className="flex gap-8">
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--sm"
+                              disabled={salvandoCaixa}
+                              onClick={() => {
+                                setEanDiretoConfirmado('')
+                                setScanDireto('')
+                                setTimeout(() => scanDiretoRef.current?.focus(), 60)
+                              }}
+                            >
+                              Cancelar
+                            </button>
+                            <button type="submit" className="btn btn--success" disabled={salvandoCaixa}>
+                              {salvandoCaixa ? (
+                                <>
+                                  <RefreshCw size={15} className="animate-spin" /> Gravando Caixa...
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2 size={16} /> Gravar Caixa c/ EAN Original
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 )}
               </div>
@@ -1020,7 +1322,7 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                       <th style={{ textAlign: 'right' }}>Pç</th>
                       <th style={{ textAlign: 'right' }}>Peso Líq.</th>
                       <th>End.</th>
-                      <th style={{ textAlign: 'right' }}>Etiqueta</th>
+                      <th style={{ textAlign: 'right' }}>Ações</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1033,13 +1335,24 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                         <td style={{ textAlign: 'right' }} className="font-mono font-bold text-xs">{fmtKg(c.peso_kg)}</td>
                         <td className="font-mono text-xs">{c.endereco || 'REC'}</td>
                         <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn--ghost btn--sm"
-                            onClick={() => despacharImpressaoEtiqueta([c], { onAbrirModal: (ets) => setEtiquetaPreview(ets) })}
-                          >
-                            <Printer size={13} /> Imprimir
-                          </button>
+                          <div className="flex justify-end gap-6">
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--sm"
+                              onClick={() => despacharImpressaoEtiqueta([c], { onAbrirModal: (ets) => setEtiquetaPreview(ets) })}
+                              title="Imprimir etiqueta Zebra desta caixa"
+                            >
+                              <Printer size={13} /> Imprimir
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--sm text-danger"
+                              onClick={() => abrirModalExcluirCaixa(c)}
+                              title="Excluir/estornar esta caixa do recebimento"
+                            >
+                              <Trash2 size={13} /> Excluir
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1072,6 +1385,183 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
         onClose={() => setConfigEstacaoOpen(false)}
         onSaved={(newCfg) => setCfgEstacao(newCfg)}
       />
+
+      {/* MODAL INTERNO DE CONFIRMAÇÃO DE EXCLUSÃO DE CAIXA RECEBIDA (COM MOTIVO OBRIGATÓRIO) */}
+      {caixaParaExcluir && (
+        <div
+          className="modal-overlay"
+          style={{ padding: 14, zIndex: 1100 }}
+          onClick={(e) => !excluindoCaixa && e.target === e.currentTarget && setCaixaParaExcluir(null)}
+        >
+          <div
+            className="card"
+            style={{
+              width: '96vw',
+              maxWidth: 500,
+              padding: 0,
+              background: 'var(--bg-1)',
+              border: '1px solid rgba(239, 68, 68, 0.45)',
+              overflow: 'hidden',
+              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.55)',
+            }}
+          >
+            {/* Header Perigo */}
+            <div
+              className="flex justify-between items-center p-16"
+              style={{
+                background: 'linear-gradient(135deg, rgba(239,68,68,0.18), rgba(15,23,42,0.92))',
+                borderBottom: '1px solid rgba(239,68,68,0.28)',
+              }}
+            >
+              <div className="flex items-center gap-10">
+                <div
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 10,
+                    background: 'rgba(239,68,68,0.2)',
+                    border: '1px solid rgba(239,68,68,0.45)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#f87171',
+                  }}
+                >
+                  <Trash2 size={18} />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold m-0" style={{ color: '#fecaca' }}>
+                    Excluir Caixa do Recebimento
+                  </h3>
+                  <div className="text-xs text-muted">
+                    O peso será estornado do pedido {pcDetalhe.codigo} e registrado na auditoria.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                disabled={excluindoCaixa}
+                onClick={() => setCaixaParaExcluir(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmarExclusaoCaixa} className="p-16 flex flex-col gap-14">
+              {/* Resumo da Caixa */}
+              <div
+                className="p-12 rounded flex flex-col gap-4"
+                style={{ background: 'var(--bg-2)', border: '1px solid var(--border)' }}
+              >
+                <div className="flex justify-between items-center gap-8 flex-wrap">
+                  <span className="font-mono font-bold text-cyan text-sm">{caixaParaExcluir.ean_caixa}</span>
+                  <span className="badge badge--warning font-mono">{fmtKg(caixaParaExcluir.peso_kg)}</span>
+                </div>
+                <div className="text-sm font-bold">
+                  {caixaParaExcluir.produto_codigo} — {caixaParaExcluir.produto_descricao}
+                </div>
+                <div className="text-xs text-muted font-mono">
+                  Lote {caixaParaExcluir.lote || '-'} • Val {fmtDataBR(caixaParaExcluir.validade)} •{' '}
+                  {caixaParaExcluir.qtd_pecas ? `${caixaParaExcluir.qtd_pecas} pç • ` : ''}
+                  End. {caixaParaExcluir.endereco || 'REC'}
+                </div>
+              </div>
+
+              {/* Seleção do Motivo Obrigatório */}
+              <div className="flex flex-col gap-8">
+                <label className="form-label m-0">Selecione o motivo da exclusão *</label>
+                {MOTIVOS_EXCLUSAO_CAIXA.map((m) => {
+                  const ativo = motivoExclusao === m.id
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={excluindoCaixa}
+                      onClick={() => setMotivoExclusao(m.id)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        background: ativo ? 'rgba(239, 68, 68, 0.16)' : 'var(--bg-2)',
+                        border: `1.5px solid ${ativo ? '#ef4444' : 'var(--border)'}`,
+                        transition: 'all 0.15s',
+                      }}
+                    >
+                      <div>
+                        <div className="text-sm font-bold" style={{ color: ativo ? '#fecaca' : 'var(--text-primary)' }}>
+                          {m.titulo}
+                        </div>
+                        <div className="text-xs text-muted mt-2">{m.descricao}</div>
+                      </div>
+                      <div
+                        style={{
+                          width: 20,
+                          height: 20,
+                          borderRadius: '50%',
+                          flexShrink: 0,
+                          marginTop: 2,
+                          border: `2px solid ${ativo ? '#ef4444' : 'var(--border)'}`,
+                          background: ativo ? '#ef4444' : 'transparent',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: '#fff',
+                        }}
+                      >
+                        {ativo && <Check size={12} />}
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="form-group m-0">
+                <label className="form-label">Observação adicional (opcional)</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Ex: Pesagem correta era 20,45 kg..."
+                  value={obsExclusao}
+                  onChange={(e) => setObsExclusao(e.target.value)}
+                  disabled={excluindoCaixa}
+                />
+              </div>
+
+              <div className="flex justify-end gap-8 pt-6 border-t border-border">
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  disabled={excluindoCaixa}
+                  onClick={() => setCaixaParaExcluir(null)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn--danger"
+                  disabled={excluindoCaixa || !motivoExclusao}
+                >
+                  {excluindoCaixa ? (
+                    <>
+                      <RefreshCw size={15} className="animate-spin" /> Excluindo...
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 size={15} /> Confirmar Exclusão
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -20,6 +20,7 @@ import {
   produtoEspecificacoes,
   produtos,
   produtosEans,
+  recebimentoPreCaixas,
   recebimentos,
   taras,
   varejoEstoque,
@@ -1613,8 +1614,12 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
   app.delete('/api/recebimento/caixa/:id', { preHandler: requirePermission('recebimento') }, async (req) => {
     const ctx = req.authCtx!
     const caixaId = parseUuidOrBadRequest((req.params as { id: string }).id, 'caixa_id')
+    const body = (req.body || {}) as { motivo?: string; observacao?: string }
+    const query = (req.query || {}) as { motivo?: string; observacao?: string }
+    const motivoFinal = String(body.motivo || query.motivo || '').trim()
+    const obsFinal = String(body.observacao || query.observacao || '').trim()
 
-    await conn.db.transaction(async (tx) => {
+    const estornada = await conn.db.transaction(async (tx) => {
       const lockRes = await tx.execute(sql`
         SELECT id, ean_caixa, endereco, status, produto_id, peso_kg, lote, recebimento_id
         FROM estoque_caixas
@@ -1639,6 +1644,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
       }
 
       await assertEnderecosNaoBloqueados(tx, ctx.tenantId, ctx.filialId, [caixa.endereco])
+      const pesoEstornado = toNum(caixa.peso_kg, 0)
 
       if (caixa.recebimento_id) {
         const [rec] = await tx
@@ -1650,7 +1656,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
           await tx
             .update(pedidosCompraItens)
             .set({
-              qtdKgRecebida: sql`GREATEST(0, ${pedidosCompraItens.qtdKgRecebida} - ${toDec(toNum(caixa.peso_kg, 0), 3)})`,
+              qtdKgRecebida: sql`GREATEST(0, ${pedidosCompraItens.qtdKgRecebida} - ${toDec(pesoEstornado, 3)})`,
             })
             .where(
               and(
@@ -1658,28 +1664,73 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
                 eq(pedidosCompraItens.produtoId, caixa.produto_id),
               ),
             )
+
+          // Se todo o peso recebido do PC zerou após o estorno, volta status de PARCIAL para APROVADO
+          const [somaRest] = await tx
+            .select({ total: sql<string>`COALESCE(SUM(${pedidosCompraItens.qtdKgRecebida}), 0)` })
+            .from(pedidosCompraItens)
+            .where(eq(pedidosCompraItens.pedidoCompraId, rec.pedidoCompraId))
+          if (toNum(somaRest?.total, 0) <= 0.0001) {
+            await tx
+              .update(pedidosCompra)
+              .set({ status: 'APROVADO', updatedAt: new Date() })
+              .where(and(eq(pedidosCompra.id, rec.pedidoCompraId), eq(pedidosCompra.status, 'PARCIAL')))
+          }
         }
       }
+
+      // Se a caixa veio de uma pré-caixa TXT, devolve ao pool PENDENTE para poder ser bipada novamente
+      await tx
+        .update(recebimentoPreCaixas)
+        .set({ status: 'PENDENTE', caixaEstoqueId: null, bipadaEm: null })
+        .where(
+          and(
+            eq(recebimentoPreCaixas.tenantId, ctx.tenantId),
+            eq(recebimentoPreCaixas.caixaEstoqueId, caixa.id),
+          ),
+        )
 
       await tx
         .update(caixasHistorico)
         .set({ caixaId: null })
         .where(eq(caixasHistorico.caixaId, caixa.id))
 
+      const detalhesMotivo = motivoFinal
+        ? ` • Motivo: ${motivoFinal}${obsFinal ? ` (${obsFinal})` : ''}`
+        : obsFinal
+          ? ` • Obs: ${obsFinal}`
+          : ''
+
       await registrarHistoricoCaixa(tx, {
         tenantId: ctx.tenantId,
         caixaId: null,
         eanCaixa: caixa.ean_caixa,
         operacao: 'ESTORNO_RECEBIMENTO',
-        detalhes: `Caixa removida do recebimento em ${caixa.endereco || 'REC'}`,
+        detalhes: `Caixa removida do recebimento em ${caixa.endereco || 'REC'} (${pesoEstornado.toFixed(2)}kg)${detalhesMotivo}`,
         operadorNome: ctx.operador.nome,
+      })
+
+      await registrarMovimentacaoLog(tx, {
+        tenantId: ctx.tenantId,
+        filialId: ctx.filialId,
+        produtoId: caixa.produto_id,
+        enderecoOrigem: caixa.endereco || 'REC',
+        enderecoDestino: 'ESTORNO_REC',
+        lote: caixa.lote || '',
+        qtdCaixas: 1,
+        qtdKg: pesoEstornado,
+        operadorId: ctx.operador.id,
+        operadorNome: ctx.operador.nome,
+        tipo: 'ESTORNO',
       })
 
       await tx.delete(estoqueCaixas).where(eq(estoqueCaixas.id, caixa.id))
       await recalcularPosicaoEnderecos(tx, ctx.tenantId, ctx.filialId, [caixa.endereco])
+
+      return { id: caixa.id, ean_caixa: caixa.ean_caixa, peso_kg: pesoEstornado }
     })
 
-    return { success: true }
+    return { success: true, ...estornada, motivo: motivoFinal || null }
   })
 
   // ── MOVIMENTAÇÃO & RASTREABILIDADE ─────────────────────────────────────────

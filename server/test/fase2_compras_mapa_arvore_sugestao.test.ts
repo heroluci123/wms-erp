@@ -598,6 +598,51 @@ test('Compras Anti-Duplicidade (Idempotency-Key + Trava 30s) + Exclusao de PC Ca
     })
     assert.equal(rPcNovo.statusCode, 201)
     assert.equal(rPcNovo.json().codigo, 'PC-0002', 'Sequencia deve voltar para PC-0002 apos excluir o ultimo cancelado')
+
+    // 5. Cadastro Direto na Doca com EAN fisico original (sem gerar EAN interno) + Exclusao com Motivo e estorno do PC
+    const pc1Id = r1.json().id
+    const eanFisico = '7898765432109876'
+    const resRecDireto = await app.inject({
+      method: 'POST',
+      url: '/api/recebimento/caixa',
+      headers,
+      payload: {
+        ean_caixa: eanFisico,
+        produto_id: mpId,
+        pedido_compra_id: pc1Id,
+        exigir_pedido_compra: true,
+        peso_bruto_kg: 21.45,
+        tara_kg: 1.0,
+        qtd_pecas: 6,
+        data_producao: '2026-12-03',
+        validade: '2027-12-01',
+        lote: '031226',
+        endereco: 'REC',
+      },
+    })
+    assert.equal(resRecDireto.statusCode, 201, `Cadastro direto EAN fisico falhou: ${resRecDireto.body}`)
+    const cxDireta = resRecDireto.json().caixa
+    assert.equal(cxDireta.ean_caixa, eanFisico, 'Cadastro direto deve preservar o EAN original da etiqueta fisica')
+    assert.equal(cxDireta.peso_kg, 20.45)
+
+    // Excluir caixa recebida informando motivo de auditoria -> estorna saldo do PC e volta PC de PARCIAL p/ APROVADO
+    const resDelCx = await app.inject({
+      method: 'DELETE',
+      url: `/api/recebimento/caixa/${cxDireta.id}`,
+      headers,
+      payload: {
+        motivo: 'Pesagem errada',
+        observacao: 'Tara incorreta',
+      },
+    })
+    assert.equal(resDelCx.statusCode, 200, `Exclusao de caixa recebida falhou: ${resDelCx.body}`)
+    assert.equal(resDelCx.json().motivo, 'Pesagem errada')
+
+    const resPcPosDel = await app.inject({ method: 'GET', url: `/api/compras/${pc1Id}`, headers })
+    assert.equal(resPcPosDel.statusCode, 200)
+    assert.equal(resPcPosDel.json().data.status, 'APROVADO', 'PC deve voltar para APROVADO quando todas as caixas sao estornadas')
+    assert.equal(resPcPosDel.json().data.itens[0].qtd_kg_recebida, 0)
+    assert.equal(resPcPosDel.json().data.caixas_bipadas.length, 0)
   } finally {
     await app.close()
     await conn.close?.()

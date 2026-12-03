@@ -86,12 +86,14 @@ export async function receberCaixaSerializada({
   origem_tipo = 'RECEBIMENTO',
   operador_id,
   operador_nome,
-  endereco
+  endereco,
+  idempotencyKey
 }) {
   if (isApiEnabled()) {
     try {
       const res = await apiRequest('/api/recebimento/caixa', {
         method: 'POST',
+        idempotencyKey,
         body: {
           ean_caixa,
           produto_id,
@@ -197,10 +199,16 @@ export async function receberCaixaSerializada({
   }
 }
 
-export async function removerCaixaSerializada(caixa_id, operador_id, operador_nome) {
+export async function removerCaixaSerializada(caixa_id, operador_id, operador_nome, { motivo = '', observacao = '' } = {}) {
   if (isApiEnabled()) {
     try {
-      return await apiRequest(`/api/recebimento/caixa/${caixa_id}`, { method: 'DELETE' });
+      return await apiRequest(`/api/recebimento/caixa/${caixa_id}`, {
+        method: 'DELETE',
+        body: {
+          motivo: String(motivo || '').trim() || undefined,
+          observacao: String(observacao || '').trim() || undefined,
+        },
+      });
     } catch (err) {
       return { success: false, error: err.message };
     }
