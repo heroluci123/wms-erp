@@ -1321,15 +1321,55 @@ export async function listarDossiesProducao(filtros = {}) {
       endereco: filtros.endereco,
       opId: filtros.opId,
     })}`)).data || []
-    return raw.map((op) => ({
-      ...op,
-      total_entrada_kg: Number(op.peso_insumos || 0),
-      total_entrada_bruto_kg: Number(op.peso_insumos_bruto ?? (op.insumos || []).reduce((s, i) => s + Number(i.peso_bruto_kg || i.peso_kg || 0), 0)),
-      total_entrada_caixas: (op.insumos || []).length,
-      total_saida_kg: Number(op.peso_retornos || 0),
-      total_saida_bruto_kg: (op.retornos || []).reduce((s, r) => s + Number(r.peso_bruto_kg || r.peso_kg || 0), 0),
-      total_saida_caixas: (op.retornos || []).length,
-    }))
+    const mapped = raw.map((op) => {
+      const totalEntradaKg = Number((op.total_entrada_kg ?? op.peso_insumos ?? 0))
+      const totalEntradaBrutoKg = Number(
+        op.total_entrada_bruto_kg ??
+          op.peso_insumos_bruto ??
+          (op.insumos || []).reduce((s, i) => s + Number(i.peso_bruto_kg || i.peso_kg || 0), 0),
+      )
+      const totalSaidaKg = Number((op.total_saida_kg ?? op.peso_retornos ?? 0))
+      const totalSaidaBrutoKg = Number(
+        op.total_saida_bruto_kg ??
+          op.peso_retornos_bruto ??
+          (op.retornos || []).reduce((s, r) => s + Number(r.peso_bruto_kg || r.peso_kg || 0), 0),
+      )
+      const diferencaKg = op.diferenca_kg != null
+        ? Number(op.diferenca_kg)
+        : Number((totalSaidaKg - totalEntradaKg).toFixed(2))
+      const quebraKg = op.quebra_kg != null
+        ? Number(op.quebra_kg)
+        : (totalEntradaKg > totalSaidaKg ? Number((totalEntradaKg - totalSaidaKg).toFixed(2)) : 0)
+      const rendimentoCalc = op.rendimento_calc != null
+        ? Number(op.rendimento_calc)
+        : (totalEntradaKg > 0
+            ? Number(((totalSaidaKg / totalEntradaKg) * 100).toFixed(1))
+            : (op.rendimento_pct != null ? Number(Number(op.rendimento_pct).toFixed(1)) : 0))
+      return {
+        ...op,
+        total_entrada_kg: Number(totalEntradaKg.toFixed(2)),
+        total_entrada_bruto_kg: Number(totalEntradaBrutoKg.toFixed(2)),
+        total_entrada_caixas: op.total_entrada_caixas ?? (op.insumos || []).length,
+        total_saida_kg: Number(totalSaidaKg.toFixed(2)),
+        total_saida_bruto_kg: Number(totalSaidaBrutoKg.toFixed(2)),
+        total_saida_caixas: op.total_saida_caixas ?? (op.retornos || []).length,
+        diferenca_kg: diferencaKg,
+        quebra_kg: quebraKg,
+        rendimento_calc: rendimentoCalc,
+      }
+    })
+    if (filtros.busca && String(filtros.busca).trim()) {
+      const termo = String(filtros.busca).trim().toLowerCase()
+      return mapped.filter((d) =>
+        (d.codigo && d.codigo.toLowerCase().includes(termo)) ||
+        (d.nome && d.nome.toLowerCase().includes(termo)) ||
+        (d.cliente && d.cliente.toLowerCase().includes(termo)) ||
+        (d.endereco && d.endereco.toLowerCase().includes(termo)) ||
+        (d.insumos || []).some((i) => (i.ean_caixa && i.ean_caixa.toLowerCase().includes(termo)) || (i.produto_descricao && i.produto_descricao.toLowerCase().includes(termo)) || (i.lote && i.lote.toLowerCase().includes(termo))) ||
+        (d.retornos || []).some((r) => (r.ean_caixa && r.ean_caixa.toLowerCase().includes(termo)) || (r.produto_descricao && r.produto_descricao.toLowerCase().includes(termo)) || (r.lote && r.lote.toLowerCase().includes(termo))),
+      )
+    }
+    return mapped
   }
   const executor = await assertPermissao(['relatorios_producao', 'retorno_producao', 'producao_criar_op'], { write: false, bloquearCliente: false })
   const modoCliente = isCliente(executor)

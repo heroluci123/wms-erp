@@ -252,11 +252,11 @@ export function ConsultaEstoque() {
               <div className="text-xs text-muted mb-4 font-bold uppercase">Status Atual</div>
               <div className="font-bold" style={{ 
                 fontSize: 18,
-                color: caixaInfo.status === 'CONSUMIDA' ? 'var(--warning)' : caixaInfo.status === 'EXPEDIDA' ? 'var(--info)' : caixaInfo.status === 'RESERVADA' ? '#fbbf24' : 'var(--success)'
+                color: caixaInfo.status === 'CONSUMIDA' ? 'var(--warning)' : ['EXPEDIDA', 'SAIDA'].includes(caixaInfo.status) ? 'var(--info)' : caixaInfo.status === 'RESERVADA' ? '#fbbf24' : 'var(--success)'
               }}>
                 {caixaInfo.status === 'CONSUMIDA'
                   ? 'DESMEMBRADA'
-                  : caixaInfo.status === 'EXPEDIDA'
+                  : ['EXPEDIDA', 'SAIDA'].includes(caixaInfo.status)
                     ? 'EXPEDIDA'
                     : caixaInfo.status === 'RESERVADA'
                       ? `RESERVADO${caixaInfo.endereco ? ` (${caixaInfo.endereco})` : ''}`

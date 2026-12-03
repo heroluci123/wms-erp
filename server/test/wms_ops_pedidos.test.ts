@@ -412,12 +412,53 @@ test('WMS Parte 2B: OP Producao (FEFO, Lock Concorrente FOR UPDATE, Auto-Arvore 
     const d0 = dossieRes.json().data[0]
     assert.equal(d0.peso_insumos, 25)
     assert.equal(d0.peso_retornos, 18.5)
+    assert.equal(d0.rendimento_calc, 74)
+    assert.equal(d0.diferenca_kg, -6.5)
+    assert.equal(d0.quebra_kg, 6.5)
     assert.ok(d0.insumos[0].data_entrada, 'insumo deve retornar data_entrada')
     assert.ok(d0.insumos[0].data_entrada_estoque, 'insumo deve retornar data_entrada_estoque')
     assert.equal(d0.insumos[0].data_producao, '2026-11-10')
     assert.ok(d0.retornos[0].data_entrada, 'retorno deve retornar data_entrada')
     assert.equal(d0.retornos[0].data_producao, '2026-11-16')
     assert.equal(d0.retornos[0].caixa_status, 'DISPONIVEL')
+    assert.equal(d0.retornos[0].expedida, false)
+
+    // Expedir a caixa de retorno em um romaneio e confirmar que o Dossie marca expedida=true + romaneio_codigo
+    const romAvRes = await app.inject({
+      method: 'POST',
+      url: '/api/romaneios',
+      headers,
+      payload: { cliente: 'PAVAN', observacoes: 'Teste dossie expedicao' },
+    })
+    assert.equal(romAvRes.statusCode, 201, `Criar romaneio avulso falhou: ${romAvRes.body}`)
+    const romAvId = romAvRes.json().romaneio.id as string
+    const romAvCod = romAvRes.json().romaneio.codigo as string
+    const eanRet = retRes.json().retorno.ean_caixa as string
+
+    assert.equal(
+      (await app.inject({ method: 'POST', url: `/api/romaneios/${romAvId}/caixa`, headers, payload: { ean_caixa: eanRet } })).statusCode,
+      200,
+    )
+    assert.equal(
+      (await app.inject({ method: 'POST', url: `/api/romaneios/${romAvId}/finalizar-montagem`, headers })).statusCode,
+      200,
+    )
+    assert.equal(
+      (await app.inject({ method: 'POST', url: `/api/romaneios/${romAvId}/conferir`, headers, payload: { codigo: eanRet } })).statusCode,
+      200,
+    )
+    assert.equal(
+      (await app.inject({ method: 'POST', url: `/api/romaneios/${romAvId}/expedir`, headers })).statusCode,
+      200,
+    )
+
+    const dossiePosExp = await app.inject({ method: 'GET', url: `/api/ops/dossies?opId=${opId}`, headers })
+    assert.equal(dossiePosExp.statusCode, 200)
+    const d1 = dossiePosExp.json().data[0]
+    assert.equal(d1.retornos[0].caixa_status, 'SAIDA')
+    assert.equal(d1.retornos[0].expedida, true)
+    assert.equal(d1.retornos[0].romaneio_status, 'EXPEDIDO')
+    assert.equal(d1.retornos[0].romaneio_codigo, romAvCod)
   } finally {
     await app.close()
     await conn.close()

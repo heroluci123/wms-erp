@@ -148,7 +148,7 @@ export function Rastreabilidade() {
                         fontSize: 16,
                         color: caixaInfo.status === 'CONSUMIDA'
                           ? 'var(--warning)'
-                          : caixaInfo.status === 'EXPEDIDA'
+                          : ['EXPEDIDA', 'SAIDA'].includes(caixaInfo.status)
                             ? 'var(--info)'
                             : caixaInfo.status === 'RESERVADA'
                               ? '#fbbf24'
@@ -156,7 +156,7 @@ export function Rastreabilidade() {
                       }}>
                         {caixaInfo.status === 'CONSUMIDA'
                           ? (filhos.length > 0 ? 'DESMEMBRADA' : 'CONSUMIDA EM PRODUÇÃO / OP')
-                          : caixaInfo.status === 'EXPEDIDA'
+                          : ['EXPEDIDA', 'SAIDA'].includes(caixaInfo.status)
                             ? 'EXPEDIDA'
                             : caixaInfo.status === 'RESERVADA'
                               ? `RESERVADO${caixaInfo.endereco ? ` (${caixaInfo.endereco})` : ''}`

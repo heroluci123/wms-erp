@@ -254,7 +254,10 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
             ean_caixa: estoqueCaixas.eanCaixa,
             caixa_status: estoqueCaixas.status,
             caixa_endereco: estoqueCaixas.endereco,
-            romaneio_codigo: sql<string | null>`(SELECT r.codigo FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE ri.caixa_id = ${estoqueCaixas.id} ORDER BY r.created_at DESC LIMIT 1)`,
+            romaneio_codigo: sql<string | null>`(SELECT r.codigo FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE ri.caixa_id = ${estoqueCaixas.id} ORDER BY CASE WHEN r.status = 'EXPEDIDO' THEN 0 ELSE 1 END, r.created_at DESC LIMIT 1)`,
+            romaneio_status: sql<string | null>`(SELECT r.status FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE ri.caixa_id = ${estoqueCaixas.id} ORDER BY CASE WHEN r.status = 'EXPEDIDO' THEN 0 ELSE 1 END, r.created_at DESC LIMIT 1)`,
+            romaneio_cliente: sql<string | null>`(SELECT r.cliente FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE ri.caixa_id = ${estoqueCaixas.id} ORDER BY CASE WHEN r.status = 'EXPEDIDO' THEN 0 ELSE 1 END, r.created_at DESC LIMIT 1)`,
+            romaneio_expedido_em: sql<Date | null>`(SELECT r.expedido_at FROM romaneios_itens ri JOIN romaneios r ON r.id = ri.romaneio_id WHERE ri.caixa_id = ${estoqueCaixas.id} ORDER BY CASE WHEN r.status = 'EXPEDIDO' THEN 0 ELSE 1 END, r.created_at DESC LIMIT 1)`,
             produto_id: produtos.id,
             produto_codigo: produtos.codigo,
             produto_descricao: produtos.descricao,
@@ -291,13 +294,31 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
           }))
         const rets = retornos
           .filter((r) => r.op_id === op.id)
-          .map((r) => ({
-            ...r,
-            peso_kg: toNum(r.peso_kg, 0),
-            peso_bruto_kg: toNum(r.peso_bruto_kg, toNum(r.peso_kg, 0) + toNum(r.tara_kg, 0)),
-            tara_kg: toNum(r.tara_kg, 0),
-          }))
+          .map((r) => {
+            const st = String(r.caixa_status || '').toUpperCase()
+            const romSt = String(r.romaneio_status || '').toUpperCase()
+            const expedida = st === 'SAIDA' || st === 'EXPEDIDA' || st === 'EXPEDIDO' || romSt === 'EXPEDIDO'
+            return {
+              ...r,
+              expedida,
+              peso_kg: toNum(r.peso_kg, 0),
+              peso_bruto_kg: toNum(r.peso_bruto_kg, toNum(r.peso_kg, 0) + toNum(r.tara_kg, 0)),
+              tara_kg: toNum(r.tara_kg, 0),
+            }
+          })
         const prev = previstos.filter((p) => p.op_id === op.id)
+        const totalEntradaKg = Number(ins.reduce((acc, i) => acc + i.peso_kg, 0).toFixed(2))
+        const totalEntradaBrutoKg = Number(ins.reduce((acc, i) => acc + i.peso_bruto_kg, 0).toFixed(2))
+        const totalSaidaKg = Number(rets.reduce((acc, r) => acc + r.peso_kg, 0).toFixed(2))
+        const totalSaidaBrutoKg = Number(rets.reduce((acc, r) => acc + r.peso_bruto_kg, 0).toFixed(2))
+        const diferencaKg = Number((totalSaidaKg - totalEntradaKg).toFixed(2))
+        const quebraKg = totalEntradaKg > totalSaidaKg ? Number((totalEntradaKg - totalSaidaKg).toFixed(2)) : 0
+        const rendimentoCalc =
+          totalEntradaKg > 0
+            ? Number(((totalSaidaKg / totalEntradaKg) * 100).toFixed(1))
+            : op.rendimentoPct != null
+              ? Number(toNum(op.rendimentoPct, 0).toFixed(1))
+              : 0
         return {
           id: op.id,
           codigo: op.codigo,
@@ -310,15 +331,25 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
           operador_nome: modoCliente ? null : op.operadorNome,
           criado_por_nome: modoCliente ? null : op.criadoPorNome || op.operadorNome,
           observacoes: op.observacoes,
-          rendimento_pct: op.rendimentoPct != null ? toNum(op.rendimentoPct, 0) : null,
-          perda_pct: op.perdaPct != null ? toNum(op.perdaPct, 0) : null,
+          rendimento_pct: op.rendimentoPct != null ? toNum(op.rendimentoPct, 0) : rendimentoCalc,
+          perda_pct: op.perdaPct != null ? toNum(op.perdaPct, 0) : Number((100 - rendimentoCalc).toFixed(2)),
+          rendimento_calc: rendimentoCalc,
+          diferenca_kg: diferencaKg,
+          quebra_kg: quebraKg,
           insumos: ins,
           retornos: rets,
           previstos_entrada: prev.filter((p) => p.tipo === 'ENTRADA'),
           previstos_saida: prev.filter((p) => p.tipo === 'SAIDA'),
-          peso_insumos: ins.reduce((acc, i) => acc + i.peso_kg, 0),
-          peso_insumos_bruto: ins.reduce((acc, i) => acc + i.peso_bruto_kg, 0),
-          peso_retornos: rets.reduce((acc, r) => acc + r.peso_kg, 0),
+          peso_insumos: totalEntradaKg,
+          peso_insumos_bruto: totalEntradaBrutoKg,
+          peso_retornos: totalSaidaKg,
+          peso_retornos_bruto: totalSaidaBrutoKg,
+          total_entrada_caixas: ins.length,
+          total_saida_caixas: rets.length,
+          total_entrada_kg: totalEntradaKg,
+          total_entrada_bruto_kg: totalEntradaBrutoKg,
+          total_saida_kg: totalSaidaKg,
+          total_saida_bruto_kg: totalSaidaBrutoKg,
         }
       })
 

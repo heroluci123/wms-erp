@@ -70,6 +70,17 @@ const fmtDate = (d) => {
   if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
   return d;
 };
+const isRetornoExpedido = (ret) => {
+  if (!ret) return false;
+  const st = String(ret.caixa_status || '').trim().toUpperCase();
+  const romSt = String(ret.romaneio_status || '').trim().toUpperCase();
+  return Boolean(ret.expedida) || st === 'EXPEDIDA' || st === 'SAIDA' || st === 'EXPEDIDO' || romSt === 'EXPEDIDO';
+};
+const isRetornoEmEstoque = (ret) => {
+  if (!ret || isRetornoExpedido(ret)) return false;
+  const st = String(ret.caixa_status || '').trim().toUpperCase();
+  return st !== 'CONSUMIDA';
+};
 
 export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação & Rendimento", enderecoFixo = null, opIdInicial = null, somenteClienteFinalizado = false }) {
   const { operador } = useAppStore();
@@ -184,7 +195,7 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
     const diferencaKg = totalSaidaKg - totalEntradaKg;
     const rendMedio = totalEntradaKg > 0 ? ((totalSaidaKg / totalEntradaKg) * 100).toFixed(1) : 0;
     const totalCaixasGeradas = dossies.reduce((s, d) => s + (Number(d.total_saida_caixas ?? d.retornos?.length) || 0), 0);
-    const totalCaixasExpedidas = dossies.reduce((s, d) => s + (d.retornos ? d.retornos.filter(r => r.caixa_status === 'EXPEDIDA').length : 0), 0);
+    const totalCaixasExpedidas = dossies.reduce((s, d) => s + (d.retornos ? d.retornos.filter(isRetornoExpedido).length : 0), 0);
     return {
       totalOps,
       totalEntradaCaixas,
@@ -446,7 +457,14 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
           <div className="space-y-16">
             {dossies.map(op => {
               const isExp = !!expandidos[op.id];
-              const rend = op.rendimento_calc || 0;
+              const entLiqOp = Number(op.total_entrada_kg ?? op.peso_insumos ?? 0);
+              const saiLiqOp = Number(op.total_saida_kg ?? op.peso_retornos ?? 0);
+              const rend = op.rendimento_calc != null
+                ? Number(op.rendimento_calc)
+                : (entLiqOp > 0 ? Number(((saiLiqOp / entLiqOp) * 100).toFixed(1)) : Number(op.rendimento_pct || 0));
+              const difOp = op.diferenca_kg != null
+                ? Number(op.diferenca_kg)
+                : Number((saiLiqOp - entLiqOp).toFixed(2));
               const rendColor = rend >= 90 ? 'var(--success)' : rend >= 80 ? 'var(--primary)' : 'var(--warning)';
 
               return (
@@ -615,7 +633,9 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                                 </thead>
                                 <tbody>
                                   {op.retornos.map((ret, idx) => {
-                                    const isExpedida = ret.caixa_status === 'EXPEDIDA';
+                                    const isExpedida = isRetornoExpedido(ret);
+                                    const isConsumida = String(ret.caixa_status || '').toUpperCase() === 'CONSUMIDA';
+                                    const isReservada = String(ret.caixa_status || '').toUpperCase() === 'RESERVADA';
                                     const liq = Number(ret.peso_kg || 0);
                                     const tara = Number(ret.tara_kg || 0);
                                     const bruto = ret.peso_bruto_kg != null ? Number(ret.peso_bruto_kg) : Number((liq + tara).toFixed(2));
@@ -638,6 +658,16 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                                               <Truck size={13} />
                                               <span>Expedida ({ret.romaneio_codigo || 'Romaneio'})</span>
                                             </div>
+                                          ) : isConsumida ? (
+                                            <div className="flex items-center gap-4 text-warning font-bold text-[11px]">
+                                              <Layers size={13} />
+                                              <span>Consumida / Reproc.</span>
+                                            </div>
+                                          ) : isReservada ? (
+                                            <div className="flex items-center gap-4 text-warning font-bold text-[11px]">
+                                              <Package size={13} />
+                                              <span>Reservada ({ret.romaneio_codigo || ret.caixa_endereco || 'Pedido'})</span>
+                                            </div>
                                           ) : (
                                             <div className="flex items-center gap-4 text-success font-bold text-[11px]">
                                               <CheckCircle size={13} />
@@ -651,7 +681,7 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                                 </tbody>
                                 <tfoot>
                                   <tr className="font-bold border-t border-border">
-                                    <td colSpan={5} className="pt-8 text-muted">Total Saída ({op.total_saida_caixas ?? op.retornos.length} cx):</td>
+                                    <td colSpan={6} className="pt-8 text-muted">Total Saída ({op.total_saida_caixas ?? op.retornos.length} cx):</td>
                                     <td className="pt-8 text-right font-mono text-muted">{fmtKg(op.total_saida_bruto_kg ?? op.total_saida_kg)}</td>
                                     <td className="pt-8 text-right font-mono text-success text-sm">{fmtKg(op.total_saida_kg)}</td>
                                     <td></td>
@@ -670,9 +700,9 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                           ⚖️ Consolidação da OP:
                           Entrada <strong>{op.total_entrada_caixas ?? op.insumos?.length ?? 0} cx / {fmtKg(op.total_entrada_kg)}</strong> ➔
                           Saída <strong>{op.total_saida_caixas ?? op.retornos?.length ?? 0} cx</strong> (Bruto: <strong>{fmtKg(op.total_saida_bruto_kg ?? op.total_saida_kg)}</strong> | Líq.: <strong>{fmtKg(op.total_saida_kg)}</strong>)
-                          {op.diferenca_kg !== 0 && (
+                          {difOp !== 0 && (
                             <span className="ml-8 font-mono">
-                              ({op.diferenca_kg > 0 ? `+${op.diferenca_kg} kg ganho` : `${op.diferenca_kg} kg diferença/quebra`})
+                              ({difOp > 0 ? `+${fmtNum(difOp)} kg ganho` : `${fmtNum(difOp)} kg diferença/quebra`})
                             </span>
                           )}
                         </div>
@@ -739,7 +769,14 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
 
         {/* CADA ORDEM DE PRODUÇÃO */}
         {dossies.map((op) => {
-          const rend = op.rendimento_calc || 0;
+          const entLiqOp = Number(op.total_entrada_kg ?? op.peso_insumos ?? 0);
+          const saiLiqOp = Number(op.total_saida_kg ?? op.peso_retornos ?? 0);
+          const rend = op.rendimento_calc != null
+            ? Number(op.rendimento_calc)
+            : (entLiqOp > 0 ? Number(((saiLiqOp / entLiqOp) * 100).toFixed(1)) : Number(op.rendimento_pct || 0));
+          const difOp = op.diferenca_kg != null
+            ? Number(op.diferenca_kg)
+            : Number((saiLiqOp - entLiqOp).toFixed(2));
           return (
             <div key={op.id} className="print-op-card">
               {/* BARRA DA OP */}
@@ -832,7 +869,9 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                 </thead>
                 <tbody>
                   {op.retornos && op.retornos.map((ret, i) => {
-                    const isExp = ret.caixa_status === 'EXPEDIDA';
+                    const isExp = isRetornoExpedido(ret);
+                    const isCons = String(ret.caixa_status || '').toUpperCase() === 'CONSUMIDA';
+                    const isRes = String(ret.caixa_status || '').toUpperCase() === 'RESERVADA';
                     const liq = Number(ret.peso_kg || 0);
                     const tara = Number(ret.tara_kg || 0);
                     const bruto = ret.peso_bruto_kg != null ? Number(ret.peso_bruto_kg) : Number((liq + tara).toFixed(2));
@@ -852,6 +891,10 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                         <td>
                           {isExp ? (
                             <span className="print-badge-expedida">EXPEDIDA ({ret.romaneio_codigo || 'ROMANEIO'})</span>
+                          ) : isCons ? (
+                            <span className="print-badge-estoque">CONSUMIDA</span>
+                          ) : isRes ? (
+                            <span className="print-badge-expedida">RESERVADA ({ret.romaneio_codigo || ret.caixa_endereco || 'PEDIDO'})</span>
                           ) : (
                             <span className="print-badge-estoque">EM ESTOQUE ({ret.caixa_endereco || op.endereco})</span>
                           )}
@@ -881,13 +924,13 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                   <div className="print-audit-rend-label">RENDIMENTO INDUSTRIAL</div>
                   <div className="print-audit-rend-value">{rend}%</div>
                   <div style={{ fontSize: '8px', marginTop: '2px' }}>
-                    Diferença: {op.diferenca_kg >= 0 ? `+${op.diferenca_kg}` : op.diferenca_kg} kg
+                    Diferença: {difOp >= 0 ? `+${fmtNum(difOp)}` : fmtNum(difOp)} kg
                   </div>
                 </div>
                 <div className="print-audit-col">
                   <div><strong>Status da OP:</strong> {op.status}</div>
-                  <div><strong>Caixas Expedidas:</strong> {op.retornos ? op.retornos.filter(r => r.caixa_status === 'EXPEDIDA').length : 0} cx</div>
-                  <div><strong>Caixas em Estoque:</strong> {op.retornos ? op.retornos.filter(r => r.caixa_status !== 'EXPEDIDA').length : 0} cx</div>
+                  <div><strong>Caixas Expedidas:</strong> {op.retornos ? op.retornos.filter(isRetornoExpedido).length : 0} cx</div>
+                  <div><strong>Caixas em Estoque:</strong> {op.retornos ? op.retornos.filter(isRetornoEmEstoque).length : 0} cx</div>
                 </div>
               </div>
 

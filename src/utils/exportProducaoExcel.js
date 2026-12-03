@@ -272,9 +272,16 @@ export async function exportProducaoExcel({
         tara,
         bruto,
         liquido: liq,
-        situacao: ret.caixa_status === 'EXPEDIDA'
-          ? `Expedida (${ret.romaneio_codigo || 'Romaneio'})`
-          : `Estoque (${ret.caixa_endereco || op.endereco || 'PRODUCAO'})`,
+        situacao:
+          ret.expedida ||
+          ['EXPEDIDA', 'SAIDA', 'EXPEDIDO'].includes(String(ret.caixa_status || '').toUpperCase()) ||
+          String(ret.romaneio_status || '').toUpperCase() === 'EXPEDIDO'
+            ? `Expedida (${ret.romaneio_codigo || 'Romaneio'})`
+            : String(ret.caixa_status || '').toUpperCase() === 'CONSUMIDA'
+              ? 'Consumida / Reprocessada'
+              : String(ret.caixa_status || '').toUpperCase() === 'RESERVADA'
+                ? `Reservada (${ret.romaneio_codigo || ret.caixa_endereco || 'Pedido'})`
+                : `Estoque (${ret.caixa_endereco || op.endereco || 'PRODUCAO'})`,
       })
     })
   })
