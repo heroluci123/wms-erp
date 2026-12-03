@@ -340,6 +340,19 @@ export async function listarPaletesAbertos() {
   return res.rows;
 }
 
+export async function listarHistoricoRecebimentos({ q = '', status = 'TODOS', dataInicio = '', dataFim = '' } = {}) {
+  if (!isApiEnabled()) {
+    return { data: [], doca_resumo: { qtd_caixas: 0, peso_kg: 0, enderecos: [] } };
+  }
+  return apiRequest(`/api/recebimento/historico${buildQueryString({ q, status, dataInicio, dataFim })}`);
+}
+
+export async function obterDetalheRecebimento(id) {
+  if (!isApiEnabled()) return null;
+  const res = await apiRequest(`/api/recebimento/historico/${id}`);
+  return res.data || null;
+}
+
 export async function listarHistoricoPaletes({ dataInicio, dataFim, status } = {}) {
   if (isApiEnabled()) {
     return (await apiRequest(`/api/paletes${buildQueryString({ dataInicio, dataFim, status })}`)).data;

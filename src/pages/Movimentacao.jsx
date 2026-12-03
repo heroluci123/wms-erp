@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react'
-import { ArrowRight, MapPin, Box, Hash, AlertTriangle, Lightbulb, Check, Layers, Package, ScanLine, X, Search, Download } from 'lucide-react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
+import { ArrowRight, MapPin, Box, Hash, AlertTriangle, Lightbulb, Check, Layers, Package, ScanLine, X, Search, Download, RefreshCw, Truck } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner'
+import { isApiEnabled } from '../lib/apiClient'
+import { SmartSearchSelect } from '../components/shared/SmartSearchSelect.jsx'
 import { format } from 'date-fns'
 
 // O banco salva horários em UTC. O Brasil é UTC-3.
@@ -33,11 +35,40 @@ export function Movimentacao() {
   const [paleteSelecionado, setPaleteSelecionado] = useState(null)
   const [caixasSelecionadas, setCaixasSelecionadas] = useState([])
   const [enderecoOrigem, setEnderecoOrigem] = useState(null)
+  const [enderecoOrigemDados, setEnderecoOrigemDados] = useState(null)
+  const [movendo, setMovendo] = useState(false)
+  const movendoRef = useRef(false)
+  const [locaisArmazenagem, setLocaisArmazenagem] = useState([])
+  const [docaResumo, setDocaResumo] = useState({ qtd_caixas: 0, peso_kg: 0, enderecos: [] })
+  const apiAtiva = isApiEnabled()
   
   const [modalConfirmarOrigem, setModalConfirmarOrigem] = useState(false)
   const [modalConfirmarDestino, setModalConfirmarDestino] = useState(false)
   
   const [destino, setDestino] = useState('')
+
+  const carregarAuxiliaresMov = useCallback(async () => {
+    try {
+      const [locs, recHist] = await Promise.all([
+        locaisQueries.listar().catch(() => []),
+        apiAtiva ? movimentacoesQueries.listarHistoricoRecebimentos().catch(() => null) : Promise.resolve(null),
+      ])
+      setLocaisArmazenagem(
+        (locs || []).filter(
+          (l) => !['REC', 'DOCA', 'EXPEDICAO', 'SAIDA', 'PERDIDO'].includes(String(l.endereco || '').toUpperCase()),
+        ),
+      )
+      if (recHist?.doca_resumo) {
+        setDocaResumo(recHist.doca_resumo)
+      }
+    } catch {
+      // silencioso
+    }
+  }, [apiAtiva])
+
+  useEffect(() => {
+    carregarAuxiliaresMov()
+  }, [carregarAuxiliaresMov])
 
   // Abas
   const [abaAtiva, setAbaAtiva] = useState('MOVIMENTAR') // 'MOVIMENTAR' | 'HISTORICO'
@@ -56,79 +87,89 @@ export function Movimentacao() {
     setPaleteSelecionado(null)
     setCaixasSelecionadas([])
     setEnderecoOrigem(null)
+    setEnderecoOrigemDados(null)
     setDestino('')
     setModalConfirmarOrigem(false)
     setModalConfirmarDestino(false)
     setTimeout(() => document.getElementById('input-universal')?.focus(), 100)
   }
 
+  const processarCodigoOrigem = async (rawVal) => {
+    const codigo = String(rawVal || '').toUpperCase().trim()
+    if (!codigo) return
+    if (universalRef.current) universalRef.current.value = ''
+
+    // Se já estiver na etapa de destino e bipar algo
+    if (step === 'DESTINO') {
+      return processarScanDestino(codigo)
+    }
+
+    // ESTAMOS NO PASSO INICIAL (Origem)
+    try {
+      const iden = await movimentacoesQueries.identificarCodigoMovimentacao(codigo)
+
+      if (iden.tipo === 'PALETE') {
+        if (entidadeTipo === 'CAIXAS') return toastWarning('Atenção', 'Você já estava bipando caixas avulsas. Conclua ou reinicie.')
+        setEntidadeTipo('PALETE')
+        setPaleteSelecionado(iden.dados)
+        setStep('DESTINO')
+        toastSuccess('Palete LPN Detectado', 'Mova o palete inteiro para o destino.')
+      }
+      else if (iden.tipo === 'RECEBIMENTO') {
+        const cxs = iden.dados?.caixas || []
+        if (cxs.length === 0) {
+          return toastWarning('Recebimento sem caixas disponíveis', `${iden.dados?.codigo || codigo} não possui caixas disponíveis para mover.`)
+        }
+        setEntidadeTipo('CAIXAS')
+        setCaixasSelecionadas(cxs)
+        setStep('DESTINO')
+        toastSuccess(
+          `Recebimento ${iden.dados.codigo} Carregado`,
+          `${cxs.length} caixa(s) (${Number(iden.dados.peso_total || 0).toFixed(2)} kg) prontas para endereçar.`,
+        )
+      }
+      else if (iden.tipo === 'CAIXA') {
+        if (entidadeTipo === 'PALETE') return toastWarning('Atenção', 'Você já selecionou um palete inteiro.')
+
+        if (caixasSelecionadas.find(c => c.id === iden.dados.id)) {
+          return toastWarning('Aviso', 'Esta caixa já foi bipada.')
+        }
+
+        setEntidadeTipo('CAIXAS')
+        setCaixasSelecionadas(prev => [iden.dados, ...prev])
+        toastSuccess('Caixa SSCC Adicionada', iden.dados.produto_descricao)
+      }
+      else if (iden.tipo === 'ENDERECO') {
+        if (iden.dados.endereco === 'EXPEDICAO') {
+          return toastWarning('Não permitido', 'Para EXPEDICAO, use a tela de Saída de Materiais.')
+        }
+
+        if (entidadeTipo === 'CAIXAS') {
+          setStep('DESTINO')
+          return processarScanDestino(codigo)
+        }
+
+        if (entidadeTipo === 'PALETE') return toastWarning('Atenção', 'Você já selecionou um palete.')
+
+        if (iden.dados.qtd_caixas === 0 && ['REC', 'DOCA', 'PRODUCAO'].includes(iden.dados.endereco)) {
+          return toastWarning('Endereço vazio', `Não há nenhuma caixa disponível em ${iden.dados.endereco} no momento.`)
+        }
+
+        setEnderecoOrigem(iden.dados.endereco)
+        setEnderecoOrigemDados(iden.dados)
+        setModalConfirmarOrigem(true)
+      }
+      else {
+        toastError('Código não reconhecido', 'Não é um Palete, Recebimento (REC-XXXX), Caixa ou Endereço válido.')
+      }
+    } catch (e) {
+      toastError('Erro', e.message)
+    }
+  }
+
   // --- SCANNER UNIVERSAL ---
   const { inputRef: universalRef, handleKeyDown: handleUniversalKeyDown } = useBarcodeScanner({
-    onScan: async (val) => {
-      const codigo = val.toUpperCase().trim()
-      if (universalRef.current) universalRef.current.value = ''
-      
-      // Se já estiver na etapa de destino e bipar algo
-      if (step === 'DESTINO') {
-        return processarScanDestino(codigo)
-      }
-
-      // ESTAMOS NO PASSO INICIAL (Origem)
-      try {
-        const iden = await movimentacoesQueries.identificarCodigoMovimentacao(codigo)
-        
-        if (iden.tipo === 'PALETE') {
-          if (entidadeTipo === 'CAIXAS') return toastWarning('Atenção', 'Você já estava bipando caixas avulsas. Conclua ou reinicie.')
-          setEntidadeTipo('PALETE')
-          setPaleteSelecionado(iden.dados)
-          setStep('DESTINO')
-          toastSuccess('Palete LPN Detectado', 'Mova o palete inteiro para o destino.')
-        } 
-        else if (iden.tipo === 'CAIXA') {
-          if (entidadeTipo === 'PALETE') return toastWarning('Atenção', 'Você já selecionou um palete inteiro.')
-          
-          if (caixasSelecionadas.find(c => c.id === iden.dados.id)) {
-            return toastWarning('Aviso', 'Esta caixa já foi bipada.')
-          }
-
-          setEntidadeTipo('CAIXAS')
-          setCaixasSelecionadas(prev => [iden.dados, ...prev])
-          toastSuccess('Caixa SSCC Adicionada', iden.dados.produto_descricao)
-        }
-        else if (iden.tipo === 'ENDERECO') {
-          if (iden.dados.endereco === 'REC' || iden.dados.endereco === 'EXPEDICAO') {
-            return toastWarning('Não permitido', `Para ${iden.dados.endereco}, bipe os paletes ou caixas individualmente.`)
-          }
-          
-          
-          if (entidadeTipo === 'CAIXAS') {
-            if (iden.tipo === 'CAIXA') {
-              if (caixasSelecionadas.find(c => c.id === iden.dados.id)) {
-                return toastWarning('Aviso', 'Esta caixa já foi bipada.')
-              }
-              setCaixasSelecionadas(prev => [iden.dados, ...prev])
-              return toastSuccess('Caixa SSCC Adicionada', iden.dados.produto_descricao)
-            } else if (iden.tipo === 'ENDERECO' || iden.tipo === 'PALETE') {
-              setStep('DESTINO')
-              return processarScanDestino(codigo)
-            } else {
-              return toastWarning('Atenção', 'Bipe outra caixa para a fila ou um endereço/palete de destino.')
-            }
-          }
-
-          if (entidadeTipo === 'PALETE') return toastWarning('Atenção', 'Você já selecionou um palete.')
-
-          setEnderecoOrigem(iden.dados.endereco)
-          setModalConfirmarOrigem(true)
-        }
-        else {
-          toastError('Código não reconhecido', 'Não é um Palete, Caixa ou Endereço válido.')
-        }
-
-      } catch (e) {
-        toastError('Erro', e.message)
-      }
-    }
+    onScan: (val) => processarCodigoOrigem(val),
   })
 
   const processarScanDestino = async (val) => {
@@ -167,8 +208,11 @@ export function Movimentacao() {
   }
 
   const confirmarMovimentacao = async () => {
+    if (movendoRef.current) return
     if (!destino) return toastWarning('Aviso', 'Informe o destino.')
 
+    movendoRef.current = true
+    setMovendo(true)
     try {
       let res;
       if (entidadeTipo === 'PALETE') {
@@ -198,13 +242,17 @@ export function Movimentacao() {
       }
 
       if (res && res.success) {
-        toastSuccess('Movimentação Concluída', `Transferência para ${destino} realizada.`)
+        toastSuccess('Movimentação Concluída ✅', `Transferência para ${destino} realizada com sucesso!`)
         resetAll()
+        carregarAuxiliaresMov()
       } else {
         toastError('Erro', res ? res.error : 'Falha desconhecida')
       }
     } catch (err) {
       toastError('Erro Fatal', err.message)
+    } finally {
+      movendoRef.current = false
+      setMovendo(false)
     }
   }
 
@@ -277,29 +325,65 @@ export function Movimentacao() {
           <div className={`mov-step ${step === 'SCANNER_ORIGEM' || entidadeTipo === 'CAIXAS' ? 'active' : 'completed'}`}>
             <div className="mov-step__header">
               <div className="mov-step__number">1</div>
-              <div className="mov-step__label">Bipar Origem (Palete, Caixa ou Endereço)</div>
+              <div className="mov-step__label">Bipar ou Digitar Origem (Palete, Recebimento, Caixa ou Endereço ex: REC)</div>
             </div>
             
             {step === 'SCANNER_ORIGEM' || (entidadeTipo === 'CAIXAS' && !destino) ? (
-              <div>
-                <div style={{ display: 'flex', gap: 12 }}>
+              <div className="flex flex-col gap-12">
+                <div style={{ display: 'flex', gap: 10 }}>
                   <div style={{ flex: 1, position: 'relative' }}>
                     <input 
                       id="input-universal" 
                       ref={universalRef}
                       className="form-input form-input--scanner" 
-                      placeholder="Bipar LPN, SSCC ou Endereço..." 
+                      placeholder="Bipe ou digite REC, REC-0001, PLT-0001, 1R-01-1 ou EAN da caixa + Enter..." 
                       onKeyDown={handleUniversalKeyDown} 
                       autoFocus 
                     />
                     <ScanLine size={20} className="text-muted" style={{ position: 'absolute', right: 16, top: 12 }} />
                   </div>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={() => processarCodigoOrigem(universalRef.current?.value)}
+                  >
+                    Buscar
+                  </button>
                   {entidadeTipo === 'CAIXAS' && caixasSelecionadas.length > 0 && (
                     <button className="btn btn--primary" onClick={() => setStep('DESTINO')}>
                       Ir para Destino <ArrowRight size={16} />
                     </button>
                   )}
                 </div>
+
+                {/* Atalho rápido da Doca REC quando há caixas recebidas aguardando endereçamento */}
+                {!entidadeTipo && docaResumo.qtd_caixas > 0 && (
+                  <div
+                    className="p-12 rounded flex justify-between items-center flex-wrap gap-10"
+                    style={{
+                      background: 'rgba(245,158,11,0.10)',
+                      border: '1px solid rgba(245,158,11,0.38)',
+                    }}
+                  >
+                    <div className="flex items-center gap-10 text-xs">
+                      <Truck size={18} className="text-warning shrink-0" />
+                      <div>
+                        <strong style={{ color: '#fde68a' }}>
+                          Doca (REC): {docaResumo.qtd_caixas} caixa(s) • {Number(docaResumo.peso_kg || 0).toFixed(2)} kg aguardando endereçamento
+                        </strong>
+                        <div className="text-muted">Clique ao lado para mover tudo ou escolher caixas da Doca sem bipar uma por uma.</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn--warning btn--sm"
+                      style={{ fontWeight: 700 }}
+                      onClick={() => processarCodigoOrigem(docaResumo.enderecos?.[0] || 'REC')}
+                    >
+                      Mover {docaResumo.enderecos?.[0] || 'REC'} <ArrowRight size={14} />
+                    </button>
+                  </div>
+                )}
               </div>
             ) : null}
 
@@ -322,16 +406,30 @@ export function Movimentacao() {
                   <Package size={16} /> {caixasSelecionadas.length} Caixa(s) Selecionada(s)
                   <span className="text-muted font-normal text-xs ml-auto">Total: {caixasSelecionadas.reduce((s, c) => s + c.peso_kg, 0).toFixed(2)} kg</span>
                 </div>
-                <div style={{ display: 'grid', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
+                <div style={{ display: 'grid', gap: 8, maxHeight: 220, overflowY: 'auto' }}>
                   {caixasSelecionadas.map(c => (
-                    <div key={c.id} style={{ padding: '8px 12px', background: 'var(--bg-2)', border: '1px solid var(--border)', borderRadius: 8, display: 'flex', justifyContent: 'space-between' }}>
+                    <div key={c.id} style={{ padding: '8px 12px', background: 'var(--bg-2)', border: '1px solid var(--border)', borderRadius: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                       <div>
                         <div className="font-bold text-sm">{c.produto_descricao}</div>
                         <div className="text-xs text-muted font-mono">{c.ean_caixa}</div>
                       </div>
-                      <div className="text-right">
-                        <div className="font-bold text-cyan">{c.peso_kg} kg</div>
-                        <div className="text-xs text-muted">Origem: {c.endereco || c.palete_codigo || 'REC'}</div>
+                      <div className="flex items-center gap-10">
+                        <div className="text-right">
+                          <div className="font-bold text-cyan">{Number(c.peso_kg || 0).toFixed(2)} kg</div>
+                          <div className="text-xs text-muted">Origem: {c.endereco || c.palete_codigo || 'REC'}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm text-danger"
+                          title="Remover caixa desta movimentação"
+                          onClick={() => {
+                            const rest = caixasSelecionadas.filter((x) => x.id !== c.id)
+                            setCaixasSelecionadas(rest)
+                            if (rest.length === 0) resetAll()
+                          }}
+                        >
+                          <X size={14} />
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -360,13 +458,32 @@ export function Movimentacao() {
               </div>
               
               {!destino ? (
-                <input 
-                  id="input-destino"
-                  className="form-input form-input--scanner" 
-                  placeholder="Bipar endereço de destino..." 
-                  onKeyDown={(e) => e.key === 'Enter' && processarScanDestino(e.target.value)} 
-                  autoFocus 
-                />
+                <div className="flex flex-col gap-10">
+                  <input 
+                    id="input-destino"
+                    className="form-input form-input--scanner" 
+                    placeholder="Bipe ou digite o endereço de destino (ex: 1R-01-1) e pressione Enter..." 
+                    onKeyDown={(e) => e.key === 'Enter' && processarScanDestino(e.target.value)} 
+                    autoFocus 
+                  />
+                  {locaisArmazenagem.length > 0 && (
+                    <div>
+                      <div className="text-xs text-muted mb-4">Ou selecione o endereço da lista cadastrada:</div>
+                      <SmartSearchSelect
+                        items={locaisArmazenagem}
+                        value={destino}
+                        onChange={(val) => val && processarScanDestino(val)}
+                        icon="location"
+                        getValue={(l) => String(l.endereco || '')}
+                        getCode={(l) => String(l.endereco || '')}
+                        getLabel={(l) => `${l.endereco}${l.tipo_armazenamento ? ` (${l.tipo_armazenamento})` : ''}`}
+                        emptyLabel="-- Escolher endereço de destino --"
+                        placeholder="Pesquisar endereço (ex: 1R-01-1)..."
+                        modalTitle="Selecionar Endereço de Destino"
+                      />
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div style={{ background: 'var(--success-muted)', border: '1px solid var(--success)', borderRadius: 8, padding: 24, textAlign: 'center' }}>
                   <div className="text-muted text-sm uppercase font-bold mb-8">Movimentar para</div>
@@ -375,9 +492,17 @@ export function Movimentacao() {
                   </div>
                   
                   <div className="flex gap-16 justify-center">
-                    <button className="btn btn--ghost btn--lg" onClick={() => setDestino('')}>Alterar Destino</button>
-                    <button className="btn btn--primary btn--lg" onClick={confirmarMovimentacao} style={{ paddingLeft: 40, paddingRight: 40 }}>
-                      <Check size={20} /> CONFIRMAR MOVIMENTAÇÃO
+                    <button className="btn btn--ghost btn--lg" disabled={movendo} onClick={() => setDestino('')}>Alterar Destino</button>
+                    <button className="btn btn--primary btn--lg" disabled={movendo} onClick={confirmarMovimentacao} style={{ paddingLeft: 40, paddingRight: 40 }}>
+                      {movendo ? (
+                        <>
+                          <RefreshCw size={18} className="animate-spin" /> TRANSFERINDO...
+                        </>
+                      ) : (
+                        <>
+                          <Check size={20} /> CONFIRMAR MOVIMENTAÇÃO
+                        </>
+                      )}
                     </button>
                   </div>
                 </div>
@@ -467,19 +592,54 @@ export function Movimentacao() {
       )}
 
       {modalConfirmarOrigem && (
-        <div className="modal-overlay animate-fade-in" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 100 }}>
-          <div className="card p-24" style={{ width: 400, maxWidth: '90%' }}>
-            <h3 className="font-bold text-xl mb-16 text-warning flex items-center gap-8">
-              <AlertTriangle size={24} /> Mover Endereço Completo
+        <div className="modal-overlay animate-fade-in" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', zIndex: 100 }}>
+          <div className="card p-24" style={{ width: 460, maxWidth: '94%' }}>
+            <h3 className="font-bold text-xl mb-12 text-warning flex items-center gap-8">
+              <MapPin size={22} /> Origem: {enderecoOrigem}
             </h3>
-            <p className="mb-24">Você realmente deseja movimentar <strong>todas</strong> as caixas e paletes do endereço <strong>{enderecoOrigem}</strong> simultaneamente para outro lugar?</p>
-            <div className="flex gap-16">
-              <button className="btn btn--ghost" onClick={() => { setModalConfirmarOrigem(false); resetAll(); }}>Cancelar</button>
-              <button className="btn btn--warning flex-1" onClick={() => {
-                setModalConfirmarOrigem(false);
-                setEntidadeTipo('ENDERECO_TODO');
-                setStep('DESTINO');
-              }}>Sim, Mover Tudo</button>
+            {enderecoOrigemDados?.qtd_caixas > 0 && (
+              <div className="p-10 rounded mb-14 text-sm" style={{ background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
+                Saldo disponível em <strong>{enderecoOrigem}</strong>:{' '}
+                <strong className="text-cyan">{enderecoOrigemDados.qtd_caixas} caixa(s)</strong> •{' '}
+                <strong className="text-success">{Number(enderecoOrigemDados.peso_total || 0).toFixed(2)} kg</strong>
+              </div>
+            )}
+            <p className="mb-20 text-sm text-muted">
+              Deseja mover <strong>todas as caixas</strong> de <strong>{enderecoOrigem}</strong> de uma vez, ou escolher apenas algumas caixas da lista?
+            </p>
+            <div className="flex flex-col gap-8">
+              <button
+                type="button"
+                className="btn btn--warning w-full"
+                onClick={() => {
+                  setModalConfirmarOrigem(false)
+                  setEntidadeTipo('ENDERECO_TODO')
+                  setStep('DESTINO')
+                }}
+              >
+                <Check size={16} /> Mover Tudo de {enderecoOrigem} ({enderecoOrigemDados?.qtd_caixas ?? 'todas'} cx)
+              </button>
+              {(enderecoOrigemDados?.caixas || []).length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn--secondary w-full"
+                  onClick={() => {
+                    setModalConfirmarOrigem(false)
+                    setEntidadeTipo('CAIXAS')
+                    setCaixasSelecionadas(enderecoOrigemDados.caixas)
+                    setStep('DESTINO')
+                  }}
+                >
+                  <Package size={16} /> Carregar Lista p/ Escolher Caixas
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn--ghost w-full"
+                onClick={() => { setModalConfirmarOrigem(false); resetAll() }}
+              >
+                Cancelar
+              </button>
             </div>
           </div>
         </div>

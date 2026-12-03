@@ -1733,6 +1733,285 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
     return { success: true, ...estornada, motivo: motivoFinal || null }
   })
 
+  // ── HISTÓRICO DE RECEBIMENTOS (INBOUND) + RESUMO DA DOCA (REC) ─────────────
+  app.get(
+    '/api/recebimento/historico',
+    {
+      preHandler: requirePermission(
+        ['recebimento', 'recebimento_consultar', 'compras', 'movimentacao', 'movimentacao_consultar', 'consulta_estoque'],
+        { write: false, bloquearCliente: true },
+      ),
+    },
+    async (req) => {
+      const ctx = req.authCtx!
+      const q = (req.query || {}) as {
+        q?: string
+        status?: string
+        dataInicio?: string
+        dataFim?: string
+      }
+
+      const conds = [eq(recebimentos.tenantId, ctx.tenantId), eq(recebimentos.filialId, ctx.filialId)]
+      if (q.dataInicio) {
+        conds.push(sql`DATE(${recebimentos.createdAt} - INTERVAL '3 hours') >= ${q.dataInicio}`)
+      }
+      if (q.dataFim) {
+        conds.push(sql`DATE(${recebimentos.createdAt} - INTERVAL '3 hours') <= ${q.dataFim}`)
+      }
+
+      const [recs, docaRows] = await Promise.all([
+        conn.db
+          .select({
+            id: recebimentos.id,
+            codigo: recebimentos.codigo,
+            pedido_compra_id: recebimentos.pedidoCompraId,
+            pedido_compra_codigo: pedidosCompra.codigo,
+            pedido_compra_status: pedidosCompra.status,
+            fornecedor_id: recebimentos.fornecedorId,
+            fornecedor_nome: fornecedores.nomeFantasia,
+            fornecedor_razao: fornecedores.razaoSocial,
+            fornecedor_sif: fornecedores.registroSanitarioSif,
+            numero_nf: recebimentos.numeroNf,
+            chave_nfe: recebimentos.chaveNfe,
+            status_validacao: recebimentos.statusValidacao,
+            created_at: recebimentos.createdAt,
+            validado_at: recebimentos.validadoAt,
+          })
+          .from(recebimentos)
+          .leftJoin(pedidosCompra, eq(pedidosCompra.id, recebimentos.pedidoCompraId))
+          .leftJoin(fornecedores, eq(fornecedores.id, recebimentos.fornecedorId))
+          .where(and(...conds))
+          .orderBy(desc(recebimentos.createdAt))
+          .limit(200),
+        conn.db
+          .select({
+            id: estoqueCaixas.id,
+            endereco: estoqueCaixas.endereco,
+            peso_kg: estoqueCaixas.pesoKg,
+            recebimento_id: estoqueCaixas.recebimentoId,
+          })
+          .from(estoqueCaixas)
+          .where(
+            and(
+              eq(estoqueCaixas.tenantId, ctx.tenantId),
+              eq(estoqueCaixas.filialId, ctx.filialId),
+              eq(estoqueCaixas.status, 'DISPONIVEL'),
+              sql`UPPER(COALESCE(${estoqueCaixas.endereco}, 'REC')) IN ('REC', 'DOCA')`,
+            ),
+          ),
+      ])
+
+      const recIds = recs.map((r) => r.id)
+      const cxRows =
+        recIds.length > 0
+          ? await conn.db
+              .select({
+                recebimento_id: estoqueCaixas.recebimentoId,
+                peso_kg: estoqueCaixas.pesoKg,
+                status: estoqueCaixas.status,
+                endereco: estoqueCaixas.endereco,
+                operador_cadastro_nome: estoqueCaixas.operadorCadastroNome,
+                created_at: estoqueCaixas.createdAt,
+              })
+              .from(estoqueCaixas)
+              .where(inArray(estoqueCaixas.recebimentoId, recIds))
+          : []
+
+      const byRec = new Map<
+        string,
+        {
+          total_caixas: number
+          peso_total_kg: number
+          caixas_na_doca: number
+          peso_na_doca_kg: number
+          caixas_armazenadas: number
+          caixas_baixadas: number
+          enderecos: Set<string>
+          ultimo_operador: string
+          ultima_bipagem: Date | null
+        }
+      >()
+
+      for (const c of cxRows) {
+        if (!c.recebimento_id) continue
+        let g = byRec.get(c.recebimento_id)
+        if (!g) {
+          g = {
+            total_caixas: 0,
+            peso_total_kg: 0,
+            caixas_na_doca: 0,
+            peso_na_doca_kg: 0,
+            caixas_armazenadas: 0,
+            caixas_baixadas: 0,
+            enderecos: new Set<string>(),
+            ultimo_operador: '',
+            ultima_bipagem: null,
+          }
+          byRec.set(c.recebimento_id, g)
+        }
+        const kg = toNum(c.peso_kg, 0)
+        const end = String(c.endereco || 'REC').trim().toUpperCase()
+        g.total_caixas += 1
+        g.peso_total_kg += kg
+        if (c.status === 'DISPONIVEL') {
+          g.enderecos.add(end)
+          if (end === 'REC' || end === 'DOCA') {
+            g.caixas_na_doca += 1
+            g.peso_na_doca_kg += kg
+          } else {
+            g.caixas_armazenadas += 1
+          }
+        } else {
+          g.caixas_baixadas += 1
+        }
+        if (c.created_at && (!g.ultima_bipagem || c.created_at > g.ultima_bipagem)) {
+          g.ultima_bipagem = c.created_at
+          if (c.operador_cadastro_nome) g.ultimo_operador = c.operador_cadastro_nome
+        }
+      }
+
+      let lista = recs.map((r) => {
+        const g = byRec.get(r.id)
+        const totalCaixas = g?.total_caixas || 0
+        const caixasNaDoca = g?.caixas_na_doca || 0
+        const statusArmazenagem =
+          caixasNaDoca > 0 ? 'NA_DOCA' : totalCaixas > 0 ? 'ARMAZENADO' : 'VAZIO'
+        return {
+          ...r,
+          fornecedor_nome: r.fornecedor_nome || r.fornecedor_razao || 'Sem fornecedor',
+          total_caixas: totalCaixas,
+          peso_total_kg: Number((g?.peso_total_kg || 0).toFixed(3)),
+          caixas_na_doca: caixasNaDoca,
+          peso_na_doca_kg: Number((g?.peso_na_doca_kg || 0).toFixed(3)),
+          caixas_armazenadas: g?.caixas_armazenadas || 0,
+          caixas_baixadas: g?.caixas_baixadas || 0,
+          enderecos_atuais: g ? Array.from(g.enderecos) : [],
+          ultimo_operador: g?.ultimo_operador || '',
+          ultima_bipagem: g?.ultima_bipagem || null,
+          status_armazenagem: statusArmazenagem,
+        }
+      })
+
+      if (q.q && q.q.trim()) {
+        const termo = q.q.trim().toLowerCase()
+        lista = lista.filter(
+          (r) =>
+            String(r.codigo || '').toLowerCase().includes(termo) ||
+            String(r.pedido_compra_codigo || '').toLowerCase().includes(termo) ||
+            String(r.fornecedor_nome || '').toLowerCase().includes(termo) ||
+            String(r.numero_nf || '').toLowerCase().includes(termo),
+        )
+      }
+
+      const stFiltro = String(q.status || 'TODOS').trim().toUpperCase()
+      if (stFiltro && stFiltro !== 'TODOS') {
+        if (stFiltro === 'NA_DOCA') lista = lista.filter((r) => r.caixas_na_doca > 0)
+        else if (stFiltro === 'ARMAZENADO') lista = lista.filter((r) => r.total_caixas > 0 && r.caixas_na_doca === 0)
+        else lista = lista.filter((r) => String(r.status_validacao || '').toUpperCase() === stFiltro)
+      }
+
+      const docaPeso = Number(docaRows.reduce((s, c) => s + toNum(c.peso_kg, 0), 0).toFixed(3))
+      return {
+        success: true,
+        doca_resumo: {
+          qtd_caixas: docaRows.length,
+          peso_kg: docaPeso,
+          enderecos: Array.from(new Set(docaRows.map((c) => String(c.endereco || 'REC').toUpperCase()))),
+        },
+        data: lista,
+      }
+    },
+  )
+
+  app.get(
+    '/api/recebimento/historico/:id',
+    {
+      preHandler: requirePermission(
+        ['recebimento', 'recebimento_consultar', 'compras', 'movimentacao', 'movimentacao_consultar', 'consulta_estoque'],
+        { write: false, bloquearCliente: true },
+      ),
+    },
+    async (req) => {
+      const ctx = req.authCtx!
+      const recId = parseUuidOrBadRequest((req.params as { id: string }).id, 'recebimento_id')
+
+      const [rec] = await conn.db
+        .select({
+          id: recebimentos.id,
+          codigo: recebimentos.codigo,
+          pedido_compra_id: recebimentos.pedidoCompraId,
+          pedido_compra_codigo: pedidosCompra.codigo,
+          pedido_compra_status: pedidosCompra.status,
+          fornecedor_id: recebimentos.fornecedorId,
+          fornecedor_nome: fornecedores.nomeFantasia,
+          fornecedor_razao: fornecedores.razaoSocial,
+          fornecedor_sif: fornecedores.registroSanitarioSif,
+          numero_nf: recebimentos.numeroNf,
+          chave_nfe: recebimentos.chaveNfe,
+          status_validacao: recebimentos.statusValidacao,
+          created_at: recebimentos.createdAt,
+          validado_at: recebimentos.validadoAt,
+        })
+        .from(recebimentos)
+        .leftJoin(pedidosCompra, eq(pedidosCompra.id, recebimentos.pedidoCompraId))
+        .leftJoin(fornecedores, eq(fornecedores.id, recebimentos.fornecedorId))
+        .where(and(eq(recebimentos.id, recId), eq(recebimentos.tenantId, ctx.tenantId)))
+        .limit(1)
+
+      if (!rec) throw new HttpError(404, 'Recebimento não encontrado.')
+
+      const caixas = await conn.db
+        .select({
+          id: estoqueCaixas.id,
+          ean_caixa: estoqueCaixas.eanCaixa,
+          produto_id: estoqueCaixas.produtoId,
+          produto_codigo: produtos.codigo,
+          produto_descricao: produtos.descricao,
+          registro_dipoa: produtos.registroDipoa,
+          lote: estoqueCaixas.lote,
+          data_producao: estoqueCaixas.dataProducao,
+          validade: estoqueCaixas.validade,
+          qtd_pecas: estoqueCaixas.qtdPecas,
+          peso_bruto_kg: estoqueCaixas.pesoBrutoKg,
+          tara_kg: estoqueCaixas.taraKg,
+          peso_kg: estoqueCaixas.pesoKg,
+          endereco: estoqueCaixas.endereco,
+          status: estoqueCaixas.status,
+          palete_id: estoqueCaixas.paleteId,
+          palete_codigo: paletes.codigo,
+          operador_cadastro_nome: estoqueCaixas.operadorCadastroNome,
+          created_at: estoqueCaixas.createdAt,
+        })
+        .from(estoqueCaixas)
+        .innerJoin(produtos, eq(produtos.id, estoqueCaixas.produtoId))
+        .leftJoin(paletes, eq(paletes.id, estoqueCaixas.paleteId))
+        .where(and(eq(estoqueCaixas.tenantId, ctx.tenantId), eq(estoqueCaixas.recebimentoId, recId)))
+        .orderBy(desc(estoqueCaixas.createdAt))
+
+      const caixasNorm = caixas.map((c) => ({
+        ...c,
+        endereco: c.endereco || 'REC',
+        peso_bruto_kg: c.peso_bruto_kg != null ? toNum(c.peso_bruto_kg, 0) : null,
+        tara_kg: toNum(c.tara_kg, 0),
+        peso_kg: toNum(c.peso_kg, 0),
+      }))
+
+      return {
+        success: true,
+        data: {
+          ...rec,
+          fornecedor_nome: rec.fornecedor_nome || rec.fornecedor_razao || 'Sem fornecedor',
+          caixas: caixasNorm,
+          total_caixas: caixasNorm.length,
+          peso_total_kg: Number(caixasNorm.reduce((s, c) => s + c.peso_kg, 0).toFixed(3)),
+          caixas_na_doca: caixasNorm.filter(
+            (c) => c.status === 'DISPONIVEL' && ['REC', 'DOCA'].includes(String(c.endereco || 'REC').toUpperCase()),
+          ).length,
+        },
+      }
+    },
+  )
+
   // ── MOVIMENTAÇÃO & RASTREABILIDADE ─────────────────────────────────────────
   app.get(
     '/api/movimentacao/identificar/:codigo',
@@ -1747,7 +2026,9 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
       const codigo = String((req.params as { codigo: string }).codigo || '').trim()
       if (!codigo) return { tipo: 'DESCONHECIDO', dados: null }
 
-      if (codigo.toUpperCase().startsWith('PLT-')) {
+      const upperCod = codigo.toUpperCase()
+
+      if (upperCod.startsWith('PLT-')) {
         const [pal] = await conn.db
           .select()
           .from(paletes)
@@ -1755,7 +2036,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
             and(
               eq(paletes.tenantId, ctx.tenantId),
               eq(paletes.filialId, ctx.filialId),
-              sql`UPPER(${paletes.codigo}) = ${codigo.toUpperCase()}`,
+              sql`UPPER(${paletes.codigo}) = ${upperCod}`,
             ),
           )
           .limit(1)
@@ -1783,6 +2064,61 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
               status: pal.status,
               caixas: caixasNorm,
               peso_total: caixasNorm.reduce((acc, c) => acc + c.peso_kg, 0),
+            },
+          }
+        }
+      }
+
+      // Identificar Recebimento (ex: REC-0001) para endereçamento rápido em lote
+      if (upperCod.startsWith('REC-')) {
+        const [rec] = await conn.db
+          .select({
+            id: recebimentos.id,
+            codigo: recebimentos.codigo,
+            pedido_compra_codigo: pedidosCompra.codigo,
+            fornecedor_nome: fornecedores.nomeFantasia,
+          })
+          .from(recebimentos)
+          .leftJoin(pedidosCompra, eq(pedidosCompra.id, recebimentos.pedidoCompraId))
+          .leftJoin(fornecedores, eq(fornecedores.id, recebimentos.fornecedorId))
+          .where(
+            and(
+              eq(recebimentos.tenantId, ctx.tenantId),
+              eq(recebimentos.filialId, ctx.filialId),
+              sql`UPPER(${recebimentos.codigo}) = ${upperCod}`,
+            ),
+          )
+          .limit(1)
+        if (rec) {
+          const caixasRec = await conn.db
+            .select({
+              id: estoqueCaixas.id,
+              ean_caixa: estoqueCaixas.eanCaixa,
+              produto_id: estoqueCaixas.produtoId,
+              produto_codigo: produtos.codigo,
+              produto_descricao: produtos.descricao,
+              endereco: estoqueCaixas.endereco,
+              lote: estoqueCaixas.lote,
+              validade: estoqueCaixas.validade,
+              peso_kg: estoqueCaixas.pesoKg,
+            })
+            .from(estoqueCaixas)
+            .innerJoin(produtos, eq(produtos.id, estoqueCaixas.produtoId))
+            .where(
+              and(
+                eq(estoqueCaixas.tenantId, ctx.tenantId),
+                eq(estoqueCaixas.filialId, ctx.filialId),
+                eq(estoqueCaixas.recebimentoId, rec.id),
+                eq(estoqueCaixas.status, 'DISPONIVEL'),
+              ),
+            )
+          const caixasNorm = caixasRec.map((c) => ({ ...c, endereco: c.endereco || 'REC', peso_kg: toNum(c.peso_kg, 0) }))
+          return {
+            tipo: 'RECEBIMENTO',
+            dados: {
+              ...rec,
+              caixas: caixasNorm,
+              peso_total: Number(caixasNorm.reduce((s, c) => s + c.peso_kg, 0).toFixed(3)),
             },
           }
         }
@@ -1819,19 +2155,69 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
         return { tipo: 'CAIXA', dados: { ...caixa, peso_kg: toNum(caixa.peso_kg, 0) } }
       }
 
-      const [loc] = await conn.db
-        .select()
-        .from(locais)
-        .where(
-          and(
-            eq(locais.tenantId, ctx.tenantId),
-            eq(locais.filialId, ctx.filialId),
-            eq(locais.endereco, codigo.toUpperCase()),
+      const [loc, caixasNoEnd] = await Promise.all([
+        conn.db
+          .select()
+          .from(locais)
+          .where(
+            and(
+              eq(locais.tenantId, ctx.tenantId),
+              eq(locais.filialId, ctx.filialId),
+              eq(locais.endereco, upperCod),
+            ),
+          )
+          .limit(1)
+          .then((r) => r[0] || null),
+        conn.db
+          .select({
+            id: estoqueCaixas.id,
+            ean_caixa: estoqueCaixas.eanCaixa,
+            produto_id: estoqueCaixas.produtoId,
+            produto_codigo: produtos.codigo,
+            produto_descricao: produtos.descricao,
+            endereco: estoqueCaixas.endereco,
+            lote: estoqueCaixas.lote,
+            validade: estoqueCaixas.validade,
+            peso_kg: estoqueCaixas.pesoKg,
+          })
+          .from(estoqueCaixas)
+          .innerJoin(produtos, eq(produtos.id, estoqueCaixas.produtoId))
+          .where(
+            and(
+              eq(estoqueCaixas.tenantId, ctx.tenantId),
+              eq(estoqueCaixas.filialId, ctx.filialId),
+              eq(estoqueCaixas.status, 'DISPONIVEL'),
+              sql`UPPER(COALESCE(${estoqueCaixas.endereco}, '')) = ${upperCod}`,
+            ),
           ),
-        )
-        .limit(1)
+      ])
+
+      const caixasEndNorm = caixasNoEnd.map((c) => ({ ...c, endereco: c.endereco || upperCod, peso_kg: toNum(c.peso_kg, 0) }))
+      const pesoEndTotal = Number(caixasEndNorm.reduce((s, c) => s + c.peso_kg, 0).toFixed(3))
+
       if (loc) {
-        return { tipo: 'ENDERECO', dados: loc }
+        return {
+          tipo: 'ENDERECO',
+          dados: {
+            ...loc,
+            qtd_caixas: caixasEndNorm.length,
+            peso_total: pesoEndTotal,
+            caixas: caixasEndNorm,
+          },
+        }
+      }
+
+      // Endereços operacionais/temporários (REC, DOCA, PRODUCAO) ou qualquer endereço com saldo disponível
+      if (caixasEndNorm.length > 0 || ['REC', 'DOCA', 'PRODUCAO'].includes(upperCod)) {
+        return {
+          tipo: 'ENDERECO',
+          dados: {
+            endereco: upperCod,
+            qtd_caixas: caixasEndNorm.length,
+            peso_total: pesoEndTotal,
+            caixas: caixasEndNorm,
+          },
+        }
       }
 
       return { tipo: 'DESCONHECIDO', dados: null }
@@ -1912,7 +2298,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
     return { success: true }
   })
 
-  app.post('/api/movimentacao/endereco', { preHandler: requirePermission('movimentacao') }, async (req) => {
+  app.post('/api/movimentacao/endereco', { preHandler: requirePermission(['movimentacao', 'recebimento']) }, async (req) => {
     const ctx = req.authCtx!
     const body = req.body as { origem: string; destino: string }
     const origem = String(body.origem || '').trim().toUpperCase()
@@ -2011,7 +2397,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
     return { success: true, ...res }
   })
 
-  app.post('/api/movimentacao/caixas', { preHandler: requirePermission('movimentacao') }, async (req) => {
+  app.post('/api/movimentacao/caixas', { preHandler: requirePermission(['movimentacao', 'recebimento']) }, async (req) => {
     const ctx = req.authCtx!
     const body = req.body as { caixas_ids: string[]; destino: string }
     const destino = String(body.destino || '').trim().toUpperCase()

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Layers,
+  MapPin,
   Package,
   Plus,
   Printer,
@@ -25,7 +26,9 @@ import { useAppStore } from '../../store/appStore'
 import { gerarIdempotencyKey } from '../../lib/apiClient'
 import { comprasQueries } from '../../queries/compras'
 import * as movimentacoesQueries from '../../queries/movimentacoes.js'
+import * as locaisQueries from '../../queries/locais.js'
 import { tarasQueries } from '../../queries/taras.js'
+import { SmartSearchSelect } from '../shared/SmartSearchSelect.jsx'
 import PesagemTaraFields, { resolverTaraSelecionada } from '../shared/PesagemTaraFields.jsx'
 import EtiquetaZebraModal, { despacharImpressaoEtiqueta } from '../shared/EtiquetaZebraPrint.jsx'
 import { RelatorioRecebimentoPrint } from '../shared/RelatorioRecebimentoPrint.jsx'
@@ -131,6 +134,13 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   const [excluindoCaixa, setExcluindoCaixa] = useState(false)
   const excluindoCaixaRef = useRef(false)
 
+  // Endereçamento em lote direto da Doca (REC -> Câmara)
+  const [locaisDestino, setLocaisDestino] = useState([])
+  const [modalEnderecarOpen, setModalEnderecarOpen] = useState(false)
+  const [destinoEnderecar, setDestinoEnderecar] = useState('')
+  const [enderecandoLote, setEnderecandoLote] = useState(false)
+  const enderecandoLoteRef = useRef(false)
+
   // Temperaturas por item { [itemId]: string }
   const [tempEdits, setTempEdits] = useState({})
   const [salvandoTempId, setSalvandoTempId] = useState('')
@@ -145,16 +155,22 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   const carregarLista = useCallback(async () => {
     setLoadingLista(true)
     try {
-      const [resPcs, resPals, resTaras] = await Promise.all([
+      const [resPcs, resPals, resTaras, resLocais] = await Promise.all([
         comprasQueries.listarPedidosLiberadosParaDoca(),
         movimentacoesQueries.listarPaletesAbertos().catch(() => []),
         tarasQueries.listar(true).catch(() => []),
+        locaisQueries.listar().catch(() => []),
       ])
       setPcs(resPcs?.data || [])
       setTolPct(resPcs?.tolerancia_recebimento_pct ?? 3)
       setExigirTemp(Boolean(resPcs?.exigir_temperatura_recebimento))
       setPaletesAbertos(resPals || [])
       setTaras(resTaras || [])
+      setLocaisDestino(
+        (resLocais || []).filter(
+          (l) => !['REC', 'DOCA', 'EXPEDICAO', 'SAIDA', 'PERDIDO'].includes(String(l.endereco || '').toUpperCase()),
+        ),
+      )
       const padrao = resolverTaraSelecionada(resTaras || [], '')
       if (padrao) {
         setBoxData((prev) => (prev.tara_id ? prev : { ...prev, tara_id: String(padrao.id) }))
@@ -532,6 +548,44 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
       setPaleteId(String(novo.id))
     } catch (err) {
       toastError('Erro', err.message)
+    }
+  }
+
+  const handleEnderecarCaixasDoPedido = async (e) => {
+    e?.preventDefault()
+    if (enderecandoLoteRef.current || !pcDetalhe) return
+    const dst = String(destinoEnderecar || '').trim().toUpperCase()
+    if (!dst) return toastWarning('Endereço obrigatório', 'Selecione o endereço de destino na câmara (ex: 1R-01-1).')
+
+    const idsDoca = (pcDetalhe.caixas_bipadas || [])
+      .filter((c) => ['REC', 'DOCA'].includes(String(c.endereco || 'REC').toUpperCase()))
+      .map((c) => c.id)
+    if (idsDoca.length === 0) {
+      setModalEnderecarOpen(false)
+      return toastWarning('Sem caixas em REC', 'Todas as caixas deste pedido já foram endereçadas.')
+    }
+
+    enderecandoLoteRef.current = true
+    setEnderecandoLote(true)
+    try {
+      const res = await movimentacoesQueries.transferirCaixasSSCC({
+        caixas_ids: idsDoca,
+        destino: dst,
+        operador_id: operador?.id,
+        operador_nome: operador?.nome || 'Operador',
+      })
+      if (!res?.success) {
+        return toastError('Erro ao endereçar', res?.error || 'Não foi possível transferir as caixas.')
+      }
+      toastSuccess('Caixas Endereçadas ✅', `${idsDoca.length} caixa(s) do ${pcDetalhe.codigo} movidas de REC para ${dst}!`)
+      setModalEnderecarOpen(false)
+      setDestinoEnderecar('')
+      await recarregarPcAberto(pcDetalhe.id)
+    } catch (err) {
+      toastError('Erro ao endereçar', err.message)
+    } finally {
+      enderecandoLoteRef.current = false
+      setEnderecandoLote(false)
     }
   }
 
@@ -1304,9 +1358,26 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
 
           {/* CAIXAS RECEBIDAS NESTE PEDIDO SEMPRE VISÍVEL ABAIXO DA MESA */}
           <div className="card" style={{ padding: '12px 14px' }}>
-            <h4 className="text-xs font-bold uppercase text-muted mb-8 flex items-center gap-8 m-0">
-              <Layers size={15} className="text-success" /> Caixas Recebidas Neste Pedido ({(pcDetalhe.caixas_bipadas || []).length})
-            </h4>
+            <div className="flex justify-between items-center flex-wrap gap-8 mb-8">
+              <h4 className="text-xs font-bold uppercase text-muted flex items-center gap-8 m-0">
+                <Layers size={15} className="text-success" /> Caixas Recebidas Neste Pedido ({(pcDetalhe.caixas_bipadas || []).length})
+              </h4>
+              {(() => {
+                const qtdEmRec = (pcDetalhe.caixas_bipadas || []).filter((c) =>
+                  ['REC', 'DOCA'].includes(String(c.endereco || 'REC').toUpperCase()),
+                ).length
+                if (qtdEmRec === 0) return null
+                return (
+                  <button
+                    type="button"
+                    className="btn btn--info btn--sm"
+                    onClick={() => setModalEnderecarOpen(true)}
+                  >
+                    <MapPin size={13} /> Endereçar em Lote ({qtdEmRec} cx em REC)
+                  </button>
+                )
+              })()}
+            </div>
             {(pcDetalhe.caixas_bipadas || []).length === 0 ? (
               <div className="text-xs text-muted py-8">
                 Nenhuma caixa lançada neste pedido ainda. Pese ou bipe uma caixa acima para vê-la aqui instantaneamente.
@@ -1385,6 +1456,64 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
         onClose={() => setConfigEstacaoOpen(false)}
         onSaved={(newCfg) => setCfgEstacao(newCfg)}
       />
+
+      {/* MODAL INTERNO DE ENDEREÇAMENTO EM LOTE (REC -> CÂMARA) */}
+      {modalEnderecarOpen && (
+        <div
+          className="modal-overlay"
+          style={{ padding: 14, zIndex: 1100 }}
+          onClick={(e) => !enderecandoLote && e.target === e.currentTarget && setModalEnderecarOpen(false)}
+        >
+          <div className="card" style={{ width: '96vw', maxWidth: 470, padding: 0, overflow: 'hidden', background: 'var(--bg-1)', border: '1px solid rgba(56,189,248,0.45)' }}>
+            <div className="flex justify-between items-center p-16" style={{ background: 'var(--bg-2)', borderBottom: '1px solid var(--border)' }}>
+              <div>
+                <h3 className="text-base font-bold m-0 flex items-center gap-8 text-cyan">
+                  <MapPin size={18} /> Endereçar Caixas do {pcDetalhe.codigo}
+                </h3>
+                <div className="text-xs text-muted mt-2">
+                  Move todas as caixas deste pedido que estão na Doca (REC) direto para a câmara, sem bipar uma por uma.
+                </div>
+              </div>
+              <button type="button" className="btn-icon" disabled={enderecandoLote} onClick={() => setModalEnderecarOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleEnderecarCaixasDoPedido} className="p-16 flex flex-col gap-14">
+              <div>
+                <label className="form-label">Endereço de Destino *</label>
+                <SmartSearchSelect
+                  items={locaisDestino}
+                  value={destinoEnderecar}
+                  onChange={(val) => setDestinoEnderecar(val)}
+                  icon="location"
+                  getValue={(l) => String(l.endereco || '')}
+                  getCode={(l) => String(l.endereco || '')}
+                  getLabel={(l) => `${l.endereco}${l.tipo_armazenamento ? ` (${l.tipo_armazenamento})` : ''}`}
+                  emptyLabel="-- Selecione o endereço (ex: 1R-01-1) --"
+                  placeholder="Pesquisar endereço da câmara..."
+                  modalTitle="Selecionar Endereço de Destino"
+                />
+              </div>
+              <div className="flex justify-end gap-8 pt-6 border-t border-border">
+                <button type="button" className="btn btn--ghost" disabled={enderecandoLote} onClick={() => setModalEnderecarOpen(false)}>
+                  Cancelar
+                </button>
+                <button type="submit" className="btn btn--success" disabled={enderecandoLote || !destinoEnderecar}>
+                  {enderecandoLote ? (
+                    <>
+                      <RefreshCw size={15} className="animate-spin" /> Endereçando...
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 size={15} /> Confirmar Endereçamento
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* MODAL INTERNO DE CONFIRMAÇÃO DE EXCLUSÃO DE CAIXA RECEBIDA (COM MOTIVO OBRIGATÓRIO) */}
       {caixaParaExcluir && (

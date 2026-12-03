@@ -643,6 +643,74 @@ test('Compras Anti-Duplicidade (Idempotency-Key + Trava 30s) + Exclusao de PC Ca
     assert.equal(resPcPosDel.json().data.status, 'APROVADO', 'PC deve voltar para APROVADO quando todas as caixas sao estornadas')
     assert.equal(resPcPosDel.json().data.itens[0].qtd_kg_recebida, 0)
     assert.equal(resPcPosDel.json().data.caixas_bipadas.length, 0)
+
+    // 6. Receber nova caixa em REC, validar Historico de Recebimentos, identificar REC e REC-0001 na Movimentacao e mover REC -> 1R-01-1
+    const resLoc = await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/locais',
+      headers,
+      payload: { endereco: '1R-01-1', capacidade_max_caixas: 80, tipo_armazenamento: 'FRIO' },
+    })
+    assert.ok(resLoc.statusCode === 200 || resLoc.statusCode === 201)
+
+    const resRec2 = await app.inject({
+      method: 'POST',
+      url: '/api/recebimento/caixa',
+      headers,
+      payload: {
+        ean_caixa: '7898765432109999',
+        produto_id: mpId,
+        pedido_compra_id: pc1Id,
+        exigir_pedido_compra: true,
+        peso_bruto_kg: 21.0,
+        tara_kg: 1.0,
+        qtd_pecas: 5,
+        data_producao: '2026-12-03',
+        validade: '2027-12-01',
+        endereco: 'REC',
+      },
+    })
+    assert.equal(resRec2.statusCode, 201)
+
+    // Historico de Recebimentos deve listar REC-0001 com 1 caixa na Doca (REC)
+    const histRecRes = await app.inject({ method: 'GET', url: '/api/recebimento/historico', headers })
+    assert.equal(histRecRes.statusCode, 200, `Historico de recebimentos falhou: ${histRecRes.body}`)
+    assert.equal(histRecRes.json().doca_resumo.qtd_caixas, 1)
+    const recRow = histRecRes.json().data.find((x: any) => x.pedido_compra_id === pc1Id)
+    assert.ok(recRow, 'Recebimento do PC-0001 deve aparecer no historico de recebimentos')
+    assert.equal(recRow.caixas_na_doca, 1)
+
+    // Identificar REC e REC-0001 na Movimentacao Interna
+    const idenRec = await app.inject({ method: 'GET', url: '/api/movimentacao/identificar/REC', headers })
+    assert.equal(idenRec.statusCode, 200)
+    assert.equal(idenRec.json().tipo, 'ENDERECO')
+    assert.equal(idenRec.json().dados.endereco, 'REC')
+    assert.equal(idenRec.json().dados.qtd_caixas, 1)
+
+    const idenRecCod = await app.inject({
+      method: 'GET',
+      url: `/api/movimentacao/identificar/${encodeURIComponent(recRow.codigo)}`,
+      headers,
+    })
+    assert.equal(idenRecCod.statusCode, 200)
+    assert.equal(idenRecCod.json().tipo, 'RECEBIMENTO')
+    assert.equal(idenRecCod.json().dados.caixas.length, 1)
+
+    // Mover REC -> 1R-01-1 em bloco
+    const movEnd = await app.inject({
+      method: 'POST',
+      url: '/api/movimentacao/endereco',
+      headers,
+      payload: { origem: 'REC', destino: '1R-01-1' },
+    })
+    assert.equal(movEnd.statusCode, 200, `Mover REC -> 1R-01-1 falhou: ${movEnd.body}`)
+    assert.equal(movEnd.json().totalCaixas, 1)
+
+    // Conferir que REC zerou e recebimento agora consta como ARMAZENADO em 1R-01-1
+    const histPos = await app.inject({ method: 'GET', url: `/api/recebimento/historico/${recRow.id}`, headers })
+    assert.equal(histPos.statusCode, 200)
+    assert.equal(histPos.json().data.caixas_na_doca, 0)
+    assert.equal(histPos.json().data.caixas[0].endereco, '1R-01-1')
   } finally {
     await app.close()
     await conn.close?.()

@@ -15,6 +15,7 @@ import { CadastroEanModal } from '../components/shared/CadastroEanModal.jsx';
 import PesagemTaraFields, { resolverTaraSelecionada } from '../components/shared/PesagemTaraFields.jsx';
 import EtiquetaZebraModal from '../components/shared/EtiquetaZebraPrint.jsx';
 import RecebimentoPedidoDoca from '../components/recebimento/RecebimentoPedidoDoca.jsx';
+import HistoricoRecebimentos from '../components/recebimento/HistoricoRecebimentos.jsx';
 import { SmartSearchSelect } from '../components/shared/SmartSearchSelect.jsx';
 import { hojeIsoLocal, validarPesagemTara, fmtDataBR, fmtKg2, fmtKg3 } from '../utils/rastreabilidade.js';
 
@@ -859,7 +860,7 @@ export function Recebimento() {
           style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
           onClick={() => setActiveTab('historico')}
         >
-          <History size={16} /> Histórico de Paletes
+          <History size={16} /> {apiAtiva ? 'Histórico de Recebimentos' : 'Histórico de Paletes'}
         </button>
       </div>
 
@@ -1273,7 +1274,9 @@ export function Recebimento() {
       )}
 
       {/* TAB: Histórico */}
-      {activeTab === 'historico' && <HistoricoPaletes />}
+      {activeTab === 'historico' && (
+        apiAtiva ? <HistoricoRecebimentos renderPaletesLegado={() => <HistoricoPaletes />} /> : <HistoricoPaletes />
+      )}
 
       {/* Modal EAN Desconhecido */}
       <CadastroEanModal 
