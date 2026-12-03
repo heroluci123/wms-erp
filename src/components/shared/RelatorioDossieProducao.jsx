@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
-  Factory, Search, Download, Printer, ChevronDown, ChevronRight, 
+  Factory, Search, Download, Printer, ChevronDown, ChevronRight, ChevronUp,
   Calendar, CheckCircle, Truck, Package, Layers, RefreshCw, ArrowRight,
   TrendingUp, Scale, AlertCircle
 } from 'lucide-react';
@@ -436,14 +436,38 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
         </div>
 
         {/* BOTÕES DE EXPANDIR/RECOLHER */}
-        <div className="flex justify-between items-center mb-12">
+        <div className="flex justify-between items-center flex-wrap gap-8 mb-12">
           <div className="text-xs text-muted font-bold">
-            Exibindo {dossies.length} produção(ões) encontrada(s)
+            Exibindo <strong style={{ color: 'var(--text-primary)' }}>{dossies.length}</strong> produção(ões) encontrada(s)
           </div>
-          <div className="flex gap-8 text-xs">
-            <button className="text-primary hover:underline font-bold" onClick={expandirTodos}>Expandir Todos</button>
-            <span>•</span>
-            <button className="text-muted hover:underline" onClick={recolherTodos}>Recolher Todos</button>
+          <div className="flex items-center gap-8">
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              style={{
+                borderColor: 'rgba(56, 189, 248, 0.35)',
+                color: '#38bdf8',
+                background: 'rgba(56, 189, 248, 0.08)',
+                padding: '5px 12px',
+              }}
+              onClick={expandirTodos}
+              disabled={dossies.length === 0}
+            >
+              <ChevronDown size={14} /> Expandir Todos
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              style={{
+                borderColor: 'var(--border)',
+                color: 'var(--text-secondary)',
+                padding: '5px 12px',
+              }}
+              onClick={recolherTodos}
+              disabled={dossies.length === 0}
+            >
+              <ChevronUp size={14} /> Recolher Todos
+            </button>
           </div>
         </div>
 
@@ -465,6 +489,9 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
               const difOp = op.diferenca_kg != null
                 ? Number(op.diferenca_kg)
                 : Number((saiLiqOp - entLiqOp).toFixed(2));
+              const totalPecasEntrada = (op.insumos || []).reduce((s, i) => s + Number(i.qtd_pecas || 0), 0);
+              const totalPecasSaida = (op.retornos || []).reduce((s, r) => s + Number(r.qtd_pecas || 0), 0);
+              const totalTaraSaida = (op.retornos || []).reduce((s, r) => s + Number(r.tara_kg || 0), 0);
               const rendColor = rend >= 90 ? 'var(--success)' : rend >= 80 ? 'var(--primary)' : 'var(--warning)';
 
               return (
@@ -591,9 +618,10 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                                 </tbody>
                                 <tfoot>
                                   <tr className="font-bold border-t border-border">
-                                    <td colSpan={5} className="pt-8 text-muted">Total Entrada ({op.total_entrada_caixas ?? op.insumos.length} cx):</td>
-                                    <td className="pt-8 text-right font-mono text-muted">{fmtKg(op.total_entrada_bruto_kg ?? op.total_entrada_kg)}</td>
-                                    <td className="pt-8 text-right font-mono text-warning text-sm">{fmtKg(op.total_entrada_kg)}</td>
+                                    <td colSpan={4} className="pt-8 text-muted">Total Entrada ({op.total_entrada_caixas ?? op.insumos.length} cx):</td>
+                                    <td className="pt-8 text-right font-mono text-muted" style={{ textAlign: 'right' }}>{totalPecasEntrada > 0 ? `${totalPecasEntrada} pç` : '-'}</td>
+                                    <td className="pt-8 text-right font-mono text-muted" style={{ textAlign: 'right' }}>{fmtKg(op.total_entrada_bruto_kg ?? op.total_entrada_kg)}</td>
+                                    <td className="pt-8 text-right font-mono text-warning text-sm" style={{ textAlign: 'right' }}>{fmtKg(op.total_entrada_kg)}</td>
                                     <td></td>
                                   </tr>
                                 </tfoot>
@@ -681,9 +709,11 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                                 </tbody>
                                 <tfoot>
                                   <tr className="font-bold border-t border-border">
-                                    <td colSpan={6} className="pt-8 text-muted">Total Saída ({op.total_saida_caixas ?? op.retornos.length} cx):</td>
-                                    <td className="pt-8 text-right font-mono text-muted">{fmtKg(op.total_saida_bruto_kg ?? op.total_saida_kg)}</td>
-                                    <td className="pt-8 text-right font-mono text-success text-sm">{fmtKg(op.total_saida_kg)}</td>
+                                    <td colSpan={4} className="pt-8 text-muted">Total Saída ({op.total_saida_caixas ?? op.retornos.length} cx):</td>
+                                    <td className="pt-8 text-right font-mono text-muted" style={{ textAlign: 'right' }}>{totalPecasSaida > 0 ? `${totalPecasSaida} pç` : '-'}</td>
+                                    <td className="pt-8 text-right font-mono text-muted" style={{ textAlign: 'right' }}>{fmtKg3(totalTaraSaida)}</td>
+                                    <td className="pt-8 text-right font-mono text-muted" style={{ textAlign: 'right' }}>{fmtKg(op.total_saida_bruto_kg ?? op.total_saida_kg)}</td>
+                                    <td className="pt-8 text-right font-mono text-success text-sm" style={{ textAlign: 'right' }}>{fmtKg(op.total_saida_kg)}</td>
                                     <td></td>
                                   </tr>
                                 </tfoot>
@@ -777,6 +807,8 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
           const difOp = op.diferenca_kg != null
             ? Number(op.diferenca_kg)
             : Number((saiLiqOp - entLiqOp).toFixed(2));
+          const totalPecasSaidaPrint = (op.retornos || []).reduce((s, r) => s + Number(r.qtd_pecas || 0), 0);
+          const totalTaraSaidaPrint = (op.retornos || []).reduce((s, r) => s + Number(r.tara_kg || 0), 0);
           return (
             <div key={op.id} className="print-op-card">
               {/* BARRA DA OP */}
@@ -905,7 +937,9 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                 </tbody>
                 <tfoot>
                   <tr className="print-tfoot-row">
-                    <td colSpan={9} style={{ textAlign: 'right' }}><strong>TOTAL DE SAÍDAS ({op.total_saida_caixas ?? (op.retornos ? op.retornos.length : 0)} cx):</strong></td>
+                    <td colSpan={7} style={{ textAlign: 'right' }}><strong>TOTAL DE SAÍDAS ({op.total_saida_caixas ?? (op.retornos ? op.retornos.length : 0)} cx):</strong></td>
+                    <td className="print-mono" style={{ textAlign: 'right', fontWeight: 'bold' }}>{totalPecasSaidaPrint > 0 ? `${totalPecasSaidaPrint} pç` : '-'}</td>
+                    <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{fmtKg3(totalTaraSaidaPrint)}</td>
                     <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{fmtKg(op.total_saida_bruto_kg ?? op.total_saida_kg)}</td>
                     <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{fmtKg(op.total_saida_kg)}</td>
                     <td></td>
