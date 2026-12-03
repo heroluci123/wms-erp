@@ -447,10 +447,12 @@ export const pedidosQueries = {
     operador,
     liberar = true,
     ignorar_trava_estoque = false,
+    idempotencyKey,
   }) {
     if (isApiEnabled()) {
       return apiRequest('/api/pedidos', {
         method: 'POST',
+        idempotencyKey,
         body: {
           titulo,
           cliente_id,

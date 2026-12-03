@@ -3,7 +3,9 @@ import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { DbConnection } from '../../db/client.js'
 import {
   centrosCusto,
+  eanSequencias,
   estoqueCaixas,
+  financeiroTitulos,
   formasPagamento,
   fornecedores,
   marchantes,
@@ -622,6 +624,7 @@ export function registerComprasRoutes(app: FastifyInstance, conn: DbConnection):
       previsao_entrega?: string | null
       observacoes?: string
       aprovar?: boolean
+      forcar_duplicado?: boolean
       itens: CompraItemInput[]
     }
 
@@ -630,6 +633,10 @@ export function registerComprasRoutes(app: FastifyInstance, conn: DbConnection):
     const despesas = Math.max(0, toNum(body.despesas_valor, 0))
 
     const created = await conn.db.transaction(async (tx) => {
+      // Lock transacional por comprador+fornecedor para impedir corrida de duplo clique no mesmo milissegundo
+      const lockKey = `compra:${ctx.tenantId}:${ctx.filialId}:${ctx.operador.id}:${fornecedorId}`
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`)
+
       const [forn] = await tx
         .select()
         .from(fornecedores)
@@ -660,6 +667,63 @@ export function registerComprasRoutes(app: FastifyInstance, conn: DbConnection):
 
       const totalItens = prep.itens.reduce((s, it) => s + it.qtd * it.preco, 0)
       const valorTotal = Number((totalItens + frete + despesas).toFixed(2))
+
+      // Trava anti-duplicidade no banco (janela de 30s): mesmo comprador, fornecedor, valor e itens idênticos
+      if (!body.forcar_duplicado) {
+        const assinaturaNova = prep.itens
+          .map((it) => `${it.produtoId}:${toDec(it.qtd, 3)}:${toDec(it.preco, 4)}`)
+          .sort()
+          .join('|')
+
+        const recentes = await tx
+          .select({
+            id: pedidosCompra.id,
+            codigo: pedidosCompra.codigo,
+            status: pedidosCompra.status,
+          })
+          .from(pedidosCompra)
+          .where(
+            and(
+              eq(pedidosCompra.tenantId, ctx.tenantId),
+              eq(pedidosCompra.filialId, ctx.filialId),
+              eq(pedidosCompra.fornecedorId, fornecedorId),
+              eq(pedidosCompra.compradorId, ctx.operador.id),
+              eq(pedidosCompra.valorTotal, toDec(valorTotal, 2)),
+              sql`${pedidosCompra.status} <> 'CANCELADO'`,
+              sql`${pedidosCompra.createdAt} >= NOW() - INTERVAL '30 seconds'`,
+            ),
+          )
+          .orderBy(desc(pedidosCompra.createdAt))
+          .limit(5)
+
+        if (recentes.length > 0) {
+          const recIds = recentes.map((r) => r.id)
+          const recItens = await tx
+            .select({
+              pedidoCompraId: pedidosCompraItens.pedidoCompraId,
+              produtoId: pedidosCompraItens.produtoId,
+              qtd: pedidosCompraItens.qtdKgSolicitada,
+              preco: pedidosCompraItens.precoUnitarioKg,
+            })
+            .from(pedidosCompraItens)
+            .where(inArray(pedidosCompraItens.pedidoCompraId, recIds))
+
+          for (const rec of recentes) {
+            const assRec = recItens
+              .filter((ri) => ri.pedidoCompraId === rec.id)
+              .map((ri) => `${ri.produtoId}:${toDec(toNum(ri.qtd, 0), 3)}:${toDec(toNum(ri.preco, 0), 4)}`)
+              .sort()
+              .join('|')
+            if (assRec === assinaturaNova) {
+              throw new HttpError(
+                409,
+                `Pedido de Compra idêntico (${rec.codigo}) acabou de ser lançado há poucos segundos. Lançamento duplicado bloqueado.`,
+              )
+            }
+          }
+        }
+      }
+
       const codigo = await gerarCodigoDocumento(tx, ctx.tenantId, 'PEDIDO_COMPRA', 'PC', 4)
       const id = uuidv7()
       const status = body.aprovar === false ? 'ABERTO' : 'APROVADO'
@@ -758,6 +822,88 @@ export function registerComprasRoutes(app: FastifyInstance, conn: DbConnection):
       await tx.update(pedidosCompra).set({ status: 'CANCELADO', updatedAt: new Date() }).where(eq(pedidosCompra.id, id))
     })
     return { success: true }
+  })
+
+  // Excluir definitivamente um Pedido de Compra CANCELADO sem vínculos (recebimentos/títulos)
+  app.delete('/api/compras/:id', { preHandler: requirePermission('compras') }, async (req) => {
+    const ctx = req.authCtx!
+    const id = parseUuidOrBadRequest((req.params as { id: string }).id, 'pedido_compra_id')
+
+    const deleted = await conn.db.transaction(async (tx) => {
+      const [pc] = await tx
+        .select({ id: pedidosCompra.id, codigo: pedidosCompra.codigo, status: pedidosCompra.status })
+        .from(pedidosCompra)
+        .where(and(eq(pedidosCompra.id, id), eq(pedidosCompra.tenantId, ctx.tenantId)))
+        .limit(1)
+      if (!pc) throw new HttpError(404, 'Pedido de Compra não encontrado.')
+      if (pc.status !== 'CANCELADO') {
+        throw new HttpError(400, 'Cancele o Pedido de Compra antes de excluí-lo definitivamente.')
+      }
+
+      const [itens, recs, preBipadas, titulosAtivos] = await Promise.all([
+        tx.select({ qtdRec: pedidosCompraItens.qtdKgRecebida }).from(pedidosCompraItens).where(eq(pedidosCompraItens.pedidoCompraId, id)),
+        tx.select({ id: recebimentos.id }).from(recebimentos).where(eq(recebimentos.pedidoCompraId, id)).limit(1),
+        tx
+          .select({ id: recebimentoPreCaixas.id })
+          .from(recebimentoPreCaixas)
+          .where(and(eq(recebimentoPreCaixas.pedidoCompraId, id), eq(recebimentoPreCaixas.status, 'BIPADA')))
+          .limit(1),
+        tx
+          .select({ id: financeiroTitulos.id })
+          .from(financeiroTitulos)
+          .where(and(eq(financeiroTitulos.pedidoCompraId, id), sql`${financeiroTitulos.status} <> 'CANCELADO'`))
+          .limit(1),
+      ])
+
+      if (itens.some((i) => toNum(i.qtdRec, 0) > 0) || recs.length > 0 || preBipadas.length > 0) {
+        throw new HttpError(400, 'Este Pedido de Compra possui recebimento ou caixas vinculadas e não pode ser excluído.')
+      }
+      if (titulosAtivos.length > 0) {
+        throw new HttpError(400, 'Este Pedido de Compra possui títulos financeiros ativos e não pode ser excluído.')
+      }
+
+      await tx
+        .delete(pendenciasSetor)
+        .where(
+          and(
+            eq(pendenciasSetor.tenantId, ctx.tenantId),
+            eq(pendenciasSetor.referenciaTabela, 'pedidos_compra'),
+            eq(pendenciasSetor.referenciaId, id),
+          ),
+        )
+
+      await tx.delete(pedidosCompra).where(eq(pedidosCompra.id, id))
+
+      // Se o PC excluído era o último da sequência (ex: PC-0002 duplicado), volta o contador para não deixar buraco
+      const mDel = String(pc.codigo || '').match(/^PC-(\d+)$/i)
+      if (mDel) {
+        const numDel = parseInt(mDel[1], 10)
+        const [seqRow] = await tx
+          .select({ ultimoNumero: eanSequencias.ultimoNumero })
+          .from(eanSequencias)
+          .where(and(eq(eanSequencias.tenantId, ctx.tenantId), eq(eanSequencias.chave, 'PEDIDO_COMPRA')))
+          .limit(1)
+        if (seqRow && Number(seqRow.ultimoNumero) === numDel) {
+          const restantes = await tx
+            .select({ codigo: pedidosCompra.codigo })
+            .from(pedidosCompra)
+            .where(eq(pedidosCompra.tenantId, ctx.tenantId))
+          let maxRestante = 0
+          for (const r of restantes) {
+            const mr = String(r.codigo || '').match(/^PC-(\d+)$/i)
+            if (mr) maxRestante = Math.max(maxRestante, parseInt(mr[1], 10))
+          }
+          await tx
+            .update(eanSequencias)
+            .set({ ultimoNumero: maxRestante, updatedAt: new Date() })
+            .where(and(eq(eanSequencias.tenantId, ctx.tenantId), eq(eanSequencias.chave, 'PEDIDO_COMPRA')))
+        }
+      }
+
+      return pc
+    })
+
+    return { success: true, id: deleted.id, codigo: deleted.codigo }
   })
 
   // Doca finaliza bipagem do recebimento e envia para validação sistêmica do Supply Chain (3-Way match)

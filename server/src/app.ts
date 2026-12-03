@@ -4,6 +4,7 @@ import fastifyJwt from '@fastify/jwt'
 import type { DbConnection } from './db/client.js'
 import { env, type AppEnv } from './config/env.js'
 import { HttpError } from './middlewares/auth.js'
+import { registerIdempotencyMiddleware } from './middlewares/idempotency.js'
 import { registerAuthRoutes } from './modules/auth/routes.js'
 import { registerOperadoresRoutes } from './modules/operadores/routes.js'
 import { registerCadastrosRoutes } from './modules/cadastros/routes.js'
@@ -72,6 +73,8 @@ export async function buildApp(
   await app.register(fastifyJwt, {
     secret: cfg.JWT_SECRET,
   })
+
+  registerIdempotencyMiddleware(app)
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) {

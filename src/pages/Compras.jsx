@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ShoppingBag,
@@ -25,7 +25,7 @@ import {
 } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { temPermissao } from '../utils/permissoes'
-import { isApiEnabled } from '../lib/apiClient'
+import { gerarIdempotencyKey, isApiEnabled } from '../lib/apiClient'
 import { comprasQueries } from '../queries/compras'
 import { cadastrosQueries } from '../queries/cadastros'
 import * as produtosQueries from '../queries/produtos.js'
@@ -103,6 +103,12 @@ export function Compras() {
 
   // Modal Criar PC (corrigido centralizado com grid responsivo)
   const [modalNovo, setModalNovo] = useState(false)
+  const [salvandoCompra, setSalvandoCompra] = useState(false)
+  const salvandoCompraRef = useRef(false)
+  const compraIdempKeyRef = useRef(gerarIdempotencyKey('pc'))
+  const [salvandoDepara, setSalvandoDepara] = useState(false)
+  const [salvandoLayout, setSalvandoLayout] = useState(false)
+  const [acaoPcId, setAcaoPcId] = useState(null)
   const [fornecedorId, setFornecedorId] = useState('')
   const [finalidade, setFinalidade] = useState('MATERIA_PRIMA')
   const [centroCustoId, setCentroCustoId] = useState('')
@@ -216,9 +222,15 @@ export function Compras() {
           preco_unitario_kg: Number(p.preco_unitario_kg || 0),
         })),
       )
+      compraIdempKeyRef.current = gerarIdempotencyKey('pc')
       setModalNovo(true)
     }
   }, [location.state])
+
+  const abrirModalNovoCompra = () => {
+    compraIdempKeyRef.current = gerarIdempotencyKey('pc')
+    setModalNovo(true)
+  }
 
   useEffect(() => {
     if (!apiAtiva || !fornecedorId) {
@@ -305,25 +317,32 @@ export function Compras() {
 
   const handleSalvarCompra = async (e) => {
     e.preventDefault()
+    if (salvandoCompraRef.current) return
     if (!fornecedorId) return toastWarning('Fornecedor', 'Selecione o fornecedor.')
     if (itensForm.length === 0) return toastWarning('Itens', 'Adicione ao menos um item ao Pedido de Compra.')
+    salvandoCompraRef.current = true
+    setSalvandoCompra(true)
     try {
-      const res = await comprasQueries.criarCompra({
-        fornecedor_id: fornecedorId,
-        finalidade: finalidade === 'HIGIENE_CONSUMO' || finalidade === 'INSUMO' ? 'CONSUMO' : finalidade === 'EMPORIO' ? 'REVENDA' : finalidade,
-        tipo_compra: finalidade,
-        centro_custo_id: centroCustoId || null,
-        forma_pagamento_id: formaPagamentoId || null,
-        natureza_id: cfopPreview?.natureza_id || null,
-        marchante,
-        frete_valor: Number(String(freteValor || '0').replace(',', '.')) || 0,
-        despesas_valor: Number(String(despesasValor || '0').replace(',', '.')) || 0,
-        previsao_entrega: previsaoEntrega || null,
-        observacoes,
-        aprovar: aprovarAoCriar,
-        itens: itensForm,
-      })
+      const res = await comprasQueries.criarCompra(
+        {
+          fornecedor_id: fornecedorId,
+          finalidade: finalidade === 'HIGIENE_CONSUMO' || finalidade === 'INSUMO' ? 'CONSUMO' : finalidade === 'EMPORIO' ? 'REVENDA' : finalidade,
+          tipo_compra: finalidade,
+          centro_custo_id: centroCustoId || null,
+          forma_pagamento_id: formaPagamentoId || null,
+          natureza_id: cfopPreview?.natureza_id || null,
+          marchante,
+          frete_valor: Number(String(freteValor || '0').replace(',', '.')) || 0,
+          despesas_valor: Number(String(despesasValor || '0').replace(',', '.')) || 0,
+          previsao_entrega: previsaoEntrega || null,
+          observacoes,
+          aprovar: aprovarAoCriar,
+          itens: itensForm,
+        },
+        { idempotencyKey: compraIdempKeyRef.current },
+      )
       toastSuccess('Pedido de Compra Criado', `${res.codigo} (${res.status}) criado com sucesso!`)
+      compraIdempKeyRef.current = gerarIdempotencyKey('pc')
       setModalNovo(false)
       setItensForm([])
       setFormaPagamentoId('')
@@ -338,6 +357,9 @@ export function Compras() {
       carregar()
     } catch (err) {
       toastError('Erro ao salvar PC', err.message)
+    } finally {
+      salvandoCompraRef.current = false
+      setSalvandoCompra(false)
     }
   }
 
@@ -351,6 +373,8 @@ export function Compras() {
   }
 
   const handleAprovar = async (id) => {
+    if (acaoPcId) return
+    setAcaoPcId(id)
     try {
       await comprasQueries.aprovarCompra(id)
       toastSuccess('Aprovado', 'Pedido de Compra liberado para recebimento na doca!')
@@ -358,10 +382,14 @@ export function Compras() {
       if (detalhe?.id === id) abrirDetalhe(id)
     } catch (err) {
       toastError('Erro', err.message)
+    } finally {
+      setAcaoPcId(null)
     }
   }
 
   const handleValidarSistemica = async (id) => {
+    if (acaoPcId) return
+    setAcaoPcId(id)
     try {
       const res = await comprasQueries.validarSistemica(id, { encerrar_pc: true })
       toastSuccess('Validação 3-Way Concluída ✅', `Entrada validada (${fmtKg(res.total_recebida_kg)}) e custos atualizados!`)
@@ -369,10 +397,13 @@ export function Compras() {
       carregar()
     } catch (err) {
       toastError('Erro', err.message)
+    } finally {
+      setAcaoPcId(null)
     }
   }
 
   const handleCancelar = async (id) => {
+    if (acaoPcId) return
     const ok = await confirmar({
       title: 'Cancelar Pedido de Compra',
       message: 'Deseja realmente cancelar este Pedido de Compra?',
@@ -380,6 +411,7 @@ export function Compras() {
       confirmLabel: 'Sim, Cancelar PC',
     })
     if (!ok) return
+    setAcaoPcId(id)
     try {
       await comprasQueries.cancelarCompra(id)
       toastSuccess('Cancelado', 'Pedido de Compra cancelado.')
@@ -387,6 +419,30 @@ export function Compras() {
       carregar()
     } catch (err) {
       toastError('Erro', err.message)
+    } finally {
+      setAcaoPcId(null)
+    }
+  }
+
+  const handleExcluirCompra = async (pc) => {
+    if (acaoPcId) return
+    const ok = await confirmar({
+      title: 'Excluir Pedido de Compra Cancelado',
+      message: `Remover definitivamente ${pc.codigo} (${pc.fornecedor_nome || ''}) dos registros? Esta ação não pode ser desfeita.`,
+      type: 'error',
+      confirmLabel: 'Excluir Definitivamente',
+    })
+    if (!ok) return
+    setAcaoPcId(pc.id)
+    try {
+      await comprasQueries.excluirCompra(pc.id)
+      toastSuccess('Excluído', `${pc.codigo} removido definitivamente dos registros.`)
+      if (detalhe?.id === pc.id) setDetalhe(null)
+      carregar()
+    } catch (err) {
+      toastError('Não foi possível excluir', err.message)
+    } finally {
+      setAcaoPcId(null)
     }
   }
 
@@ -606,9 +662,11 @@ export function Compras() {
   // ── DE-PARA MANUAL E LAYOUTS TXT ────────────────────────────────────────────
   const handleSalvarNovoDepara = async (e) => {
     e.preventDefault()
+    if (salvandoDepara) return
     if (!novoDpFornId || !novoDpCod.trim() || !novoDpProdId) {
       return toastWarning('De-Para', 'Informe fornecedor, código no fornecedor e produto WMS.')
     }
+    setSalvandoDepara(true)
     try {
       await comprasQueries.salvarDepara(novoDpFornId, [
         {
@@ -624,6 +682,8 @@ export function Compras() {
       carregar()
     } catch (err) {
       toastError('Erro', err.message)
+    } finally {
+      setSalvandoDepara(false)
     }
   }
 
@@ -646,7 +706,9 @@ export function Compras() {
 
   const handleSalvarLayoutTxt = async (e) => {
     e.preventDefault()
+    if (salvandoLayout) return
     if (!layForm.nome.trim()) return toastWarning('Layout', 'Informe o nome do layout.')
+    setSalvandoLayout(true)
     try {
       await comprasQueries.salvarLayoutTxt({
         nome: layForm.nome.trim(),
@@ -675,6 +737,8 @@ export function Compras() {
       carregar()
     } catch (err) {
       toastError('Erro', err.message)
+    } finally {
+      setSalvandoLayout(false)
     }
   }
 
@@ -760,7 +824,7 @@ export function Compras() {
               >
                 <Upload size={16} /> Importar Etiquetas (.TXT)
               </button>
-              <button type="button" className="btn btn--primary" onClick={() => setModalNovo(true)}>
+              <button type="button" className="btn btn--primary" onClick={abrirModalNovoCompra}>
                 <Plus size={16} /> Novo Pedido de Compra
               </button>
             </>
@@ -912,8 +976,19 @@ export function Compras() {
                               </button>
                             )}
                             {podeEscrever && c.status === 'ABERTO' && (
-                              <button type="button" className="btn btn--info btn--sm" onClick={() => handleAprovar(c.id)}>
-                                <CheckCircle2 size={14} /> Aprovar
+                              <button type="button" className="btn btn--info btn--sm" disabled={acaoPcId === c.id} onClick={() => handleAprovar(c.id)}>
+                                <CheckCircle2 size={14} /> {acaoPcId === c.id ? 'Aprovando...' : 'Aprovar'}
+                              </button>
+                            )}
+                            {podeEscrever && c.status === 'CANCELADO' && (
+                              <button
+                                type="button"
+                                className="btn btn--ghost btn--sm text-danger"
+                                disabled={acaoPcId === c.id}
+                                title="Remover definitivamente este Pedido de Compra cancelado"
+                                onClick={() => handleExcluirCompra(c)}
+                              >
+                                <Trash2 size={14} /> {acaoPcId === c.id ? 'Excluindo...' : 'Excluir'}
                               </button>
                             )}
                             {['APROVADO', 'PARCIAL', 'RECEBIDO'].includes(c.status) && (
@@ -1344,8 +1419,8 @@ export function Compras() {
                     placeholder="Pesquisar produto interno..."
                   />
                 </div>
-                <button type="submit" className="btn btn--info">
-                  <Plus size={15} /> Vincular
+                <button type="submit" className="btn btn--info" disabled={salvandoDepara}>
+                  <Plus size={15} /> {salvandoDepara ? 'Salvando...' : 'Vincular'}
                 </button>
               </form>
             )}
@@ -1441,7 +1516,7 @@ export function Compras() {
         <div
           className="modal-overlay"
           style={{ padding: 14 }}
-          onClick={(e) => e.target === e.currentTarget && setModalNovo(false)}
+          onClick={(e) => !salvandoCompra && e.target === e.currentTarget && setModalNovo(false)}
         >
           <div
             className="card"
@@ -1469,7 +1544,7 @@ export function Compras() {
                   Preencha os dados do fornecedor, condições comerciais e lance os produtos por código, descrição, De-Para ou Lupa.
                 </div>
               </div>
-              <button type="button" className="btn-icon" onClick={() => setModalNovo(false)}>
+              <button type="button" className="btn-icon" disabled={salvandoCompra} onClick={() => setModalNovo(false)}>
                 <X size={18} />
               </button>
             </div>
@@ -1679,11 +1754,19 @@ export function Compras() {
                     <div className="text-xl font-bold text-success">{fmtMoeda(totalForm)}</div>
                   </div>
                   <div className="flex gap-8">
-                    <button type="button" className="btn btn--ghost" onClick={() => setModalNovo(false)}>
+                    <button type="button" className="btn btn--ghost" disabled={salvandoCompra} onClick={() => setModalNovo(false)}>
                       Cancelar
                     </button>
-                    <button type="submit" className="btn btn--primary">
-                      <CheckCircle2 size={16} /> Salvar Pedido de Compra
+                    <button type="submit" className="btn btn--primary" disabled={salvandoCompra}>
+                      {salvandoCompra ? (
+                        <>
+                          <RefreshCw size={16} className="animate-spin" /> Salvando Pedido de Compra...
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 size={16} /> Salvar Pedido de Compra
+                        </>
+                      )}
                     </button>
                   </div>
                 </div>
@@ -1791,18 +1874,23 @@ export function Compras() {
                   </button>
                 )}
                 {podeEscrever && detalhe.status === 'ABERTO' && (
-                  <button type="button" className="btn btn--info" onClick={() => handleAprovar(detalhe.id)}>
-                    <CheckCircle2 size={15} /> Aprovar p/ Doca
+                  <button type="button" className="btn btn--info" disabled={acaoPcId === detalhe.id} onClick={() => handleAprovar(detalhe.id)}>
+                    <CheckCircle2 size={15} /> {acaoPcId === detalhe.id ? 'Aprovando...' : 'Aprovar p/ Doca'}
                   </button>
                 )}
                 {podeEscrever && ['APROVADO', 'PARCIAL'].includes(detalhe.status) && (
-                  <button type="button" className="btn btn--success" onClick={() => handleValidarSistemica(detalhe.id)}>
-                    <CheckCircle2 size={15} /> Validar 3-Way & Atualizar Custo
+                  <button type="button" className="btn btn--success" disabled={acaoPcId === detalhe.id} onClick={() => handleValidarSistemica(detalhe.id)}>
+                    <CheckCircle2 size={15} /> {acaoPcId === detalhe.id ? 'Validando...' : 'Validar 3-Way & Atualizar Custo'}
                   </button>
                 )}
                 {podeEscrever && !['RECEBIDO', 'CANCELADO'].includes(detalhe.status) && (
-                  <button type="button" className="btn btn--ghost text-danger" onClick={() => handleCancelar(detalhe.id)}>
-                    <XCircle size={15} /> Cancelar
+                  <button type="button" className="btn btn--ghost text-danger" disabled={acaoPcId === detalhe.id} onClick={() => handleCancelar(detalhe.id)}>
+                    <XCircle size={15} /> {acaoPcId === detalhe.id ? 'Cancelando...' : 'Cancelar'}
+                  </button>
+                )}
+                {podeEscrever && detalhe.status === 'CANCELADO' && (
+                  <button type="button" className="btn btn--ghost text-danger" disabled={acaoPcId === detalhe.id} onClick={() => handleExcluirCompra(detalhe)}>
+                    <Trash2 size={15} /> {acaoPcId === detalhe.id ? 'Excluindo...' : 'Excluir dos Registros'}
                   </button>
                 )}
               </div>
@@ -1885,8 +1973,10 @@ export function Compras() {
                 Decimal separado por ponto (<code>.</code>) em vez de vírgula (<code>,</code>)
               </label>
               <div className="flex justify-end gap-8 pt-8">
-                <button type="button" className="btn btn--ghost" onClick={() => setModalNovoLayout(false)}>Cancelar</button>
-                <button type="submit" className="btn btn--primary">Salvar Layout</button>
+                <button type="button" className="btn btn--ghost" disabled={salvandoLayout} onClick={() => setModalNovoLayout(false)}>Cancelar</button>
+                <button type="submit" className="btn btn--primary" disabled={salvandoLayout}>
+                  {salvandoLayout ? 'Salvando...' : 'Salvar Layout'}
+                </button>
               </div>
             </form>
           </div>

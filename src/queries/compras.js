@@ -45,11 +45,12 @@ export const comprasQueries = {
     return apiRequest('/api/recebimento/pedidos-liberados')
   },
 
-  async criarCompra(payload) {
+  async criarCompra(payload, { idempotencyKey } = {}) {
     if (!isApiEnabled()) throw new Error(msgModoApi)
     return apiRequest('/api/compras', {
       method: 'POST',
       body: payload,
+      idempotencyKey,
     })
   },
 
@@ -61,6 +62,11 @@ export const comprasQueries = {
   async cancelarCompra(id) {
     if (!isApiEnabled()) throw new Error(msgModoApi)
     return apiRequest(`/api/compras/${id}/cancelar`, { method: 'POST' })
+  },
+
+  async excluirCompra(id) {
+    if (!isApiEnabled()) throw new Error(msgModoApi)
+    return apiRequest(`/api/compras/${id}`, { method: 'DELETE' })
   },
 
   async enviarParaValidacao(id, payload = {}) {

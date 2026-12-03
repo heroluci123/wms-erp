@@ -471,3 +471,135 @@ test('Fase 2 Parte 2: Pedido de Compra + Trava Recebimento + Mapa Producao + Arv
     await conn.close?.()
   }
 })
+
+test('Compras Anti-Duplicidade (Idempotency-Key + Trava 30s) + Exclusao de PC Cancelado com Rewind de Sequencia', async () => {
+  const conn = await createDbConnection(TEST_ENV)
+  await runMigrationsAndSeed(conn)
+  const app = await buildApp(conn, TEST_ENV)
+
+  try {
+    const token = await loginAs(app, 'Luciano', '7410')
+    const headers = { authorization: `Bearer ${token}` }
+
+    const resForn = await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/fornecedores',
+      headers,
+      payload: {
+        codigo: 'PAULA-RIB',
+        razao_social: 'PAULA & RIBEIRO LTDA',
+        nome_fantasia: 'PAULA & RIBEIRO LTDA',
+        uf: 'MS',
+        cidade: 'CAMPO GRANDE',
+      },
+    })
+    assert.equal(resForn.statusCode, 201)
+    const fornId = resForn.json().id
+
+    const resMp = await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/produtos',
+      headers,
+      payload: {
+        codigo: '88001',
+        descricao: 'CONTRA FILE BOVINO',
+        tipo_produto: 'Materia Prima',
+        classificacao: 'MATERIA_PRIMA',
+        unidade: 'KG',
+      },
+    })
+    assert.equal(resMp.statusCode, 201)
+    const mpId = resMp.json().id
+
+    const payloadPc = {
+      fornecedor_id: fornId,
+      finalidade: 'MATERIA_PRIMA',
+      marchante: 'FRIGODIL',
+      aprovar: true,
+      itens: [{ produto_id: mpId, qtd_kg_solicitada: 239.74, preco_unitario_kg: 64.0 }],
+    }
+
+    // 1. Duplo clique SIMULTÂNEO com mesmo x-idempotency-key -> cria APENAS 1 PC (PC-0001) e retorna mesmo ID!
+    const idempKey = 'pc-teste-duplo-clique-001'
+    const [r1, r2] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/compras',
+        headers: { ...headers, 'x-idempotency-key': idempKey },
+        payload: payloadPc,
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/compras',
+        headers: { ...headers, 'x-idempotency-key': idempKey },
+        payload: payloadPc,
+      }),
+    ])
+    assert.equal(r1.statusCode, 201)
+    assert.equal(r2.statusCode, 201)
+    assert.equal(r1.json().id, r2.json().id, 'Idempotency-Key deve retornar exatamente o mesmo PC sem duplicar')
+    assert.equal(r1.json().codigo, 'PC-0001')
+    assert.equal(r2.json().codigo, 'PC-0001')
+
+    // 2. Replay sequencial com o mesmo x-idempotency-key -> continua retornando PC-0001 (x-idempotent-replay: true)
+    const r3 = await app.inject({
+      method: 'POST',
+      url: '/api/compras',
+      headers: { ...headers, 'x-idempotency-key': idempKey },
+      payload: payloadPc,
+    })
+    assert.equal(r3.statusCode, 201)
+    assert.equal(r3.headers['x-idempotent-replay'], 'true')
+    assert.equal(r3.json().id, r1.json().id)
+
+    // 3. Mesmo SEM x-idempotency-key (ex: segunda aba ou retry), trava DB de 30s bloqueia duplicata com HTTP 409!
+    const rDupSemKey = await app.inject({
+      method: 'POST',
+      url: '/api/compras',
+      headers,
+      payload: payloadPc,
+    })
+    assert.equal(rDupSemKey.statusCode, 409, `Esperava 409 bloqueando duplicata recente, veio ${rDupSemKey.statusCode}: ${rDupSemKey.body}`)
+    assert.match(rDupSemKey.json().error, /PC-0001/)
+
+    // 4. Criar segundo PC distinto (PC-0002), tentar excluir antes de cancelar -> 400; cancelar -> excluir -> 200 + rewind sequencia!
+    const rPc2 = await app.inject({
+      method: 'POST',
+      url: '/api/compras',
+      headers,
+      payload: {
+        ...payloadPc,
+        itens: [{ produto_id: mpId, qtd_kg_solicitada: 100, preco_unitario_kg: 50 }],
+      },
+    })
+    assert.equal(rPc2.statusCode, 201)
+    assert.equal(rPc2.json().codigo, 'PC-0002')
+    const pc2Id = rPc2.json().id
+
+    const delAntes = await app.inject({ method: 'DELETE', url: `/api/compras/${pc2Id}`, headers })
+    assert.equal(delAntes.statusCode, 400, 'Nao deve permitir excluir PC ativo antes de cancelar')
+
+    const canc = await app.inject({ method: 'POST', url: `/api/compras/${pc2Id}/cancelar`, headers })
+    assert.equal(canc.statusCode, 200)
+
+    const delDepois = await app.inject({ method: 'DELETE', url: `/api/compras/${pc2Id}`, headers })
+    assert.equal(delDepois.statusCode, 200, `Excluir PC cancelado falhou: ${delDepois.body}`)
+    assert.equal(delDepois.json().codigo, 'PC-0002')
+
+    // Proximo PC deve reaproveitar o numero PC-0002 sem buraco!
+    const rPcNovo = await app.inject({
+      method: 'POST',
+      url: '/api/compras',
+      headers,
+      payload: {
+        ...payloadPc,
+        itens: [{ produto_id: mpId, qtd_kg_solicitada: 120, preco_unitario_kg: 55 }],
+      },
+    })
+    assert.equal(rPcNovo.statusCode, 201)
+    assert.equal(rPcNovo.json().codigo, 'PC-0002', 'Sequencia deve voltar para PC-0002 apos excluir o ultimo cancelado')
+  } finally {
+    await app.close()
+    await conn.close?.()
+  }
+})

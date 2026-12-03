@@ -64,41 +64,89 @@ export function buildQueryString(params = {}) {
   return str ? `?${str}` : ''
 }
 
-export async function apiRequest(path, { method = 'GET', body, tokenOverride, skipAuth = false } = {}) {
+const IN_FLIGHT_MUTATIONS = new Map()
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+export function gerarIdempotencyKey(prefix = 'req') {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}-${crypto.randomUUID()}`
+    }
+  } catch {
+    // fallback abaixo
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export async function apiRequest(
+  path,
+  { method = 'GET', body, tokenOverride, skipAuth = false, idempotencyKey, dedupeInFlight = true } = {},
+) {
   if (!RAW_ENV_API) {
     throw new Error('VITE_API_URL nao configurada para este ambiente.')
   }
 
+  const upperMethod = String(method || 'GET').toUpperCase()
   const state = useAppStore.getState()
   const token = skipAuth ? null : tokenOverride || state.jwtToken || state.sessionToken
+  const filialId = !skipAuth && state.filialAtivaId && !path.startsWith('/api/auth/') ? state.filialAtivaId : ''
+  const serializedBody = body !== undefined ? JSON.stringify(body) : undefined
 
   const headers = {}
-  if (body !== undefined) {
+  if (serializedBody !== undefined) {
     headers['Content-Type'] = 'application/json'
   }
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
-  if (!skipAuth && state.filialAtivaId && !path.startsWith('/api/auth/')) {
-    headers['x-filial-id'] = state.filialAtivaId
+  if (filialId) {
+    headers['x-filial-id'] = filialId
+  }
+  if (idempotencyKey) {
+    headers['x-idempotency-key'] = String(idempotencyKey)
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  const isMutating = MUTATING_METHODS.has(upperMethod)
+  const flightKey =
+    isMutating && dedupeInFlight !== false
+      ? idempotencyKey
+        ? `${upperMethod}:${path}:idemp:${idempotencyKey}`
+        : `${upperMethod}:${path}:${filialId}:${serializedBody || ''}`
+      : null
 
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    if (!skipAuth && res.status === 401 && state.operador) {
-      state.logout()
+  if (flightKey && IN_FLIGHT_MUTATIONS.has(flightKey)) {
+    return IN_FLIGHT_MUTATIONS.get(flightKey)
+  }
+
+  const execPromise = (async () => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: upperMethod,
+      headers,
+      body: serializedBody,
+    })
+
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      if (!skipAuth && res.status === 401 && state.operador) {
+        state.logout()
+      }
+      const err = new Error(data?.error || `Erro na API (${res.status})`)
+      err.status = res.status
+      err.code = data?.code
+      err.data = data
+      throw err
     }
-    const err = new Error(data?.error || `Erro na API (${res.status})`)
-    err.status = res.status
-    err.code = data?.code
-    err.data = data
-    throw err
+    return data
+  })()
+
+  if (flightKey) {
+    IN_FLIGHT_MUTATIONS.set(flightKey, execPromise)
+    execPromise.finally(() => {
+      if (IN_FLIGHT_MUTATIONS.get(flightKey) === execPromise) {
+        IN_FLIGHT_MUTATIONS.delete(flightKey)
+      }
+    })
   }
-  return data
+
+  return execPromise
 }

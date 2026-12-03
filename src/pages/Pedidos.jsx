@@ -35,7 +35,7 @@ import {
 import { pedidosQueries } from '../queries/pedidos'
 import { cadastrosQueries } from '../queries/cadastros'
 import { whatsappQueries } from '../queries/whatsapp'
-import { isApiEnabled } from '../lib/apiClient'
+import { gerarIdempotencyKey, isApiEnabled } from '../lib/apiClient'
 import * as saidaQueries from '../queries/saida'
 import { useAppStore } from '../store/appStore'
 import { temPermissao } from '../utils/permissoes'
@@ -162,6 +162,8 @@ export function Pedidos() {
 
   const [aba, setAba] = useState('GERENCIADOR') // 'GERENCIADOR' | 'FORM'
   const [loading, setLoading] = useState(false)
+  const salvandoPedidoRef = useRef(false)
+  const pedidoIdempKeyRef = useRef(gerarIdempotencyKey('ped'))
   const [pedidos, setPedidos] = useState([])
   const [produtos, setProdutos] = useState([])
   const [clientes, setClientes] = useState([])
@@ -503,6 +505,7 @@ export function Pedidos() {
   }, [clienteAtivo?.id, aba, editId, apiAtiva])
 
   const resetarFormulario = () => {
+    pedidoIdempKeyRef.current = gerarIdempotencyKey('ped')
     setEditId(null)
     setEditCodigo('')
     setEditStatus(null)
@@ -959,6 +962,7 @@ export function Pedidos() {
   }
 
   const handleSalvarPedido = async (liberar, { imprimirApos = false } = {}) => {
+    if (salvandoPedidoRef.current) return
     if (itensForm.length === 0) return toastWarning('Adicione pelo menos 1 item ao pedido.')
 
     for (const i of itensForm) {
@@ -1007,6 +1011,7 @@ export function Pedidos() {
       editId && ['EM_SEPARACAO', 'AGUARDANDO_CONFERENCIA', 'EM_CONFERENCIA'].includes(editStatus)
     )
 
+    salvandoPedidoRef.current = true
     setLoading(true)
     let savedId = editId
     let travaDisparada = false
@@ -1066,6 +1071,7 @@ export function Pedidos() {
           itens: payloadItens,
           operador,
           liberar: somenteFinanceiro ? false : liberar,
+          idempotencyKey: pedidoIdempKeyRef.current,
         })
         savedId = res.id
         travaDisparada = Boolean(res?.trava_estoque)
@@ -1102,6 +1108,7 @@ export function Pedidos() {
     } catch (err) {
       toastError(err.message)
     } finally {
+      salvandoPedidoRef.current = false
       setLoading(false)
     }
   }
