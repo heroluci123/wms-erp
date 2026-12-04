@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { Factory, Plus, Edit2, CheckCircle2, ShieldCheck, X, Save } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import { isApiEnabled } from '../lib/apiClient'
 import { cadastrosQueries } from '../queries/cadastros'
 import { ApiModeRequiredBanner } from '../components/shared/ApiModeRequiredBanner'
@@ -13,6 +14,7 @@ const UNIDADE_LABELS = {
 
 export function EmpresasFiliais() {
   const { filialAtivaId, setFilialAtiva, setFiliaisDisponiveis, toastSuccess, toastError } = useAppStore()
+  const { submitting: salvando, run: executarEnvio } = useSubmitLock()
   const [empresas, setEmpresas] = useState([])
   const [loading, setLoading] = useState(true)
 
@@ -66,26 +68,30 @@ export function EmpresasFiliais() {
 
   const handleSalvarEmp = async (e) => {
     e.preventDefault()
-    try {
-      await cadastrosQueries.salvarEmpresa(formEmp)
-      toastSuccess('Empresa salva', 'Dados fiscais atualizados.')
-      setModalEmp(false)
-      carregar()
-    } catch (err) {
-      toastError('Erro', err.message)
-    }
+    await executarEnvio(async () => {
+      try {
+        await cadastrosQueries.salvarEmpresa(formEmp)
+        toastSuccess('Empresa salva', 'Dados fiscais atualizados.')
+        setModalEmp(false)
+        carregar()
+      } catch (err) {
+        toastError('Erro', err.message)
+      }
+    })
   }
 
   const handleSalvarFil = async (e) => {
     e.preventDefault()
-    try {
-      await cadastrosQueries.salvarFilial(formFil)
-      toastSuccess('Filial salva', `Unidade ${formFil.codigo} - ${formFil.nome} salva.`)
-      setModalFil(false)
-      carregar()
-    } catch (err) {
-      toastError('Erro', err.message)
-    }
+    await executarEnvio(async () => {
+      try {
+        await cadastrosQueries.salvarFilial(formFil)
+        toastSuccess('Filial salva', `Unidade ${formFil.codigo} - ${formFil.nome} salva.`)
+        setModalFil(false)
+        carregar()
+      } catch (err) {
+        toastError('Erro', err.message)
+      }
+    })
   }
 
   return (
@@ -307,8 +313,8 @@ export function EmpresasFiliais() {
                 <button type="button" className="btn btn--ghost" onClick={() => setModalEmp(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  <Save size={16} /> Salvar Empresa
+                <button type="submit" className="btn btn--primary" disabled={salvando}>
+                  <Save size={16} /> {salvando ? 'Salvando...' : 'Salvar Empresa'}
                 </button>
               </div>
             </form>
@@ -383,8 +389,8 @@ export function EmpresasFiliais() {
                 <button type="button" className="btn btn--ghost" onClick={() => setModalFil(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  <Save size={16} /> Salvar Filial
+                <button type="submit" className="btn btn--primary" disabled={salvando}>
+                  <Save size={16} /> {salvando ? 'Salvando...' : 'Salvar Filial'}
                 </button>
               </div>
             </form>

@@ -67,7 +67,7 @@ export function AbaConfigCertificado({ config, onAtualizar, toastSuccess, toastE
         checked ? 'Trava Fiscal Ativada ✅' : 'Trava Fiscal Desativada',
         checked
           ? 'Pedidos separados agora exigem NF-e autorizada antes de expedir ou despachar o caminhão.'
-          : 'Expedição liberada mesmo sem NF-e (modo flexível / PAVAN).',
+          : 'Expedição liberada mesmo sem NF-e (modo flexível).',
       )
     } catch (err) {
       toastError('Erro ao salvar trava fiscal', err.message)
@@ -167,7 +167,7 @@ export function AbaConfigCertificado({ config, onAtualizar, toastSuccess, toastE
             Exigir NF-e faturada antes de expedir / despachar caminhão (Trava Fiscal de Carregamento)
           </label>
           <div className="text-xs text-muted" style={{ paddingLeft: 22 }}>
-            Quando marcada, o romaneio não pode ser expedido nem o caminhão despachado sem NF-e autorizada. Deixe desmarcada para operações sem faturamento interno (ex.: PAVAN).
+            Quando marcada, o romaneio não pode ser expedido nem o caminhão despachado sem NF-e autorizada. Deixe desmarcada para operações sem faturamento interno.
           </div>
         </div>
 

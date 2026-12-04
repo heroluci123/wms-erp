@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import { CheckSquare, Plus, BarChart2, RefreshCw, AlertTriangle, Target, TrendingDown, TrendingUp, Clock, Layers, DatabaseZap, ChevronRight, X } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useAppStore } from '../store/appStore'
@@ -227,6 +228,7 @@ function CicloAccordion({ ciclo }) {
 // ─── Componente Principal ─────────────────────────────────────────────────────
 export function Inventario() {
   const { toastSuccess, toastError, operador } = useAppStore()
+  const { submitting: salvandoCiclo, run: executarCiclo } = useSubmitLock()
   const navigate = useNavigate()
 
   const podeColetor = temPermissao(operador, 'inventario_coletor')
@@ -511,7 +513,7 @@ export function Inventario() {
           {!cicloAtivo && (
             <div className="card mb-24">
               <h2 className="table-title mb-16 flex items-center gap-8"><Target size={18}/> Criar Novo Ciclo</h2>
-              <form onSubmit={handleCriarCiclo} className="flex items-end gap-12">
+              <form onSubmit={(e) => { e.preventDefault(); executarCiclo(() => handleCriarCiclo(e)) }} className="flex items-end gap-12">
                 <div className="form-group" style={{ flex: 2 }}>
                   <label className="form-label">Nome do Ciclo *</label>
                   <input type="text" className="form-input" placeholder="Ex: Ciclo Q3 - 2026" value={nomeCiclo} onChange={e => setNomeCiclo(e.target.value)} required />
@@ -520,7 +522,9 @@ export function Inventario() {
                   <label className="form-label">Target de Acuracidade (%)</label>
                   <input type="number" step="0.1" min="90" max="100" className="form-input" value={targetCiclo} onChange={e => setTargetCiclo(e.target.value)} />
                 </div>
-                <button type="submit" className="btn btn--primary">Criar e Ativar Ciclo</button>
+                <button type="submit" className="btn btn--primary" disabled={salvandoCiclo}>
+                  {salvandoCiclo ? 'Criando...' : 'Criar e Ativar Ciclo'}
+                </button>
               </form>
             </div>
           )}

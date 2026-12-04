@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
-import { Route, Truck, Plus, Edit2, Trash2, X, Save, Search, CarFront, Star } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { Route, Truck, Plus, Edit2, Trash2, X, Save, Search, CarFront, Star, Gauge } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { isApiEnabled } from '../lib/apiClient'
 import { cadastrosQueries } from '../queries/cadastros'
 import { ApiModeRequiredBanner } from '../components/shared/ApiModeRequiredBanner'
 import { ConsultaCnpjModal } from '../components/shared/ConsultaCnpjModal'
 import { SmartSearchSelect } from '../components/shared/SmartSearchSelect'
+import { TiposVeiculo } from './TiposVeiculo'
 import { formatarCnpjInput } from '../utils/cnpj'
 import {
   encontrarCodigoDuplicadoLocal,
@@ -53,7 +55,23 @@ const ROTA_INICIAL = {
 
 export function TransportadorasRotas() {
   const { toastSuccess, toastError, confirmar } = useAppStore()
-  const [aba, setAba] = useState('transportadoras')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [aba, setAba] = useState(() => {
+    const p = searchParams.get('aba')
+    return p === 'veiculos' || p === 'rotas' || p === 'transportadoras' ? p : 'transportadoras'
+  })
+  const [salvando, setSalvando] = useState(false)
+
+  useEffect(() => {
+    const p = searchParams.get('aba')
+    if (p === 'veiculos' || p === 'rotas' || p === 'transportadoras') setAba(p)
+  }, [searchParams])
+
+  const trocarAba = (nova) => {
+    setAba(nova)
+    if (nova === 'transportadoras') setSearchParams({}, { replace: true })
+    else setSearchParams({ aba: nova }, { replace: true })
+  }
   const [transportadoras, setTransportadoras] = useState([])
   const [rotas, setRotas] = useState([])
   const [loading, setLoading] = useState(true)
@@ -109,7 +127,8 @@ export function TransportadorasRotas() {
 
   const salvarVeiculo = async (e) => {
     e.preventDefault()
-    if (!transpFrota) return
+    if (!transpFrota || salvando) return
+    setSalvando(true)
     try {
       await cadastrosQueries.salvarVeiculoTransportadora(transpFrota.id, {
         ...formVeic,
@@ -122,6 +141,8 @@ export function TransportadorasRotas() {
       await carregar()
     } catch (err) {
       toastError('Erro ao salvar veículo', err.message)
+    } finally {
+      setSalvando(false)
     }
   }
 
@@ -154,6 +175,7 @@ export function TransportadorasRotas() {
 
   const salvarTransp = async (e) => {
     e.preventDefault()
+    if (salvando) return
     const codDigitado = String(formTransp.codigo || '').trim()
     if (formTransp.id && !codDigitado) {
       return toastError('Código obrigatório', 'Informe o código da transportadora.')
@@ -164,6 +186,7 @@ export function TransportadorasRotas() {
         return toastError('Código duplicado', `Já existe outra transportadora (${dup.razao_social}) com o código "${codDigitado}".`)
       }
     }
+    setSalvando(true)
     try {
       await cadastrosQueries.salvarTransportadora({ ...formTransp, codigo: codDigitado })
       toastSuccess('Salvo', 'Transportadora salva com sucesso.')
@@ -171,11 +194,15 @@ export function TransportadorasRotas() {
       carregar()
     } catch (err) {
       toastError('Erro', err.message)
+    } finally {
+      setSalvando(false)
     }
   }
 
   const salvarRota = async (e) => {
     e.preventDefault()
+    if (salvando) return
+    setSalvando(true)
     try {
       await cadastrosQueries.salvarRota({
         ...formRota,
@@ -186,6 +213,8 @@ export function TransportadorasRotas() {
       carregar()
     } catch (err) {
       toastError('Erro', err.message)
+    } finally {
+      setSalvando(false)
     }
   }
 
@@ -194,45 +223,53 @@ export function TransportadorasRotas() {
       <div className="page-header">
         <div>
           <h1 className="page-header__title flex items-center gap-12">
-            <Route className="text-primary" size={26} /> Transportadoras & Rotas de Embarque
+            <Route className="text-primary" size={26} /> Transportadoras, Rotas &amp; Tipos de Veículo
           </h1>
           <p className="page-header__subtitle">
-            Base logística para roteirização de entregas, carros/placas e transportadoras parceiras
+            Base logística unificada para roteirização de entregas, transportadoras parceiras, placas e capacidades de carga
           </p>
         </div>
-        <div className="flex gap-8">
-          <button
-            className="btn btn--primary"
-            disabled={!isApiEnabled()}
-            onClick={() => {
-              if (aba === 'rotas') {
-                setFormRota(ROTA_INICIAL)
-                setModalRota(true)
-              } else {
-                codigoEditadoRef.current = false
-                setFormTransp({ ...TRANS_INICIAL, codigo: sugerirProximoCodigoLocal(transportadoras) })
-                setModalTransp(true)
-                preencherAutoCodigoTransp()
-              }
-            }}
-          >
-            <Plus size={18} /> {aba === 'rotas' ? 'Nova Rota' : 'Nova Transportadora'}
-          </button>
-        </div>
+        {aba !== 'veiculos' && (
+          <div className="flex gap-8">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={!isApiEnabled()}
+              onClick={() => {
+                if (aba === 'rotas') {
+                  setFormRota(ROTA_INICIAL)
+                  setModalRota(true)
+                } else {
+                  codigoEditadoRef.current = false
+                  setFormTransp({ ...TRANS_INICIAL, codigo: sugerirProximoCodigoLocal(transportadoras) })
+                  setModalTransp(true)
+                  preencherAutoCodigoTransp()
+                }
+              }}
+            >
+              <Plus size={18} /> {aba === 'rotas' ? 'Nova Rota' : 'Nova Transportadora'}
+            </button>
+          </div>
+        )}
       </div>
 
       <ApiModeRequiredBanner modulo="Transportadoras e Rotas" />
 
-      <div className="flex gap-8 mb-16">
-        <button className={`btn ${aba === 'rotas' ? 'btn--primary' : 'btn--ghost'}`} onClick={() => setAba('rotas')}>
+      <div className="flex gap-8 mb-16 flex-wrap">
+        <button type="button" className={`btn ${aba === 'transportadoras' ? 'btn--primary' : 'btn--ghost'}`} onClick={() => trocarAba('transportadoras')}>
+          <Truck size={16} /> Transportadoras / Frota ({transportadoras.length})
+        </button>
+        <button type="button" className={`btn ${aba === 'rotas' ? 'btn--primary' : 'btn--ghost'}`} onClick={() => trocarAba('rotas')}>
           <Route size={16} /> Rotas ({rotas.length})
         </button>
-        <button className={`btn ${aba === 'transportadoras' ? 'btn--primary' : 'btn--ghost'}`} onClick={() => setAba('transportadoras')}>
-          <Truck size={16} /> Transportadoras / Frota ({transportadoras.length})
+        <button type="button" className={`btn ${aba === 'veiculos' ? 'btn--primary' : 'btn--ghost'}`} onClick={() => trocarAba('veiculos')}>
+          <Gauge size={16} /> Tipos de Veículo &amp; Capacidade
         </button>
       </div>
 
-      {aba === 'rotas' ? (
+      {aba === 'veiculos' ? (
+        <TiposVeiculo embedded />
+      ) : aba === 'rotas' ? (
         <div className="table-container">
           {loading ? (
             <div className="p-24 text-center text-muted">Carregando...</div>
@@ -481,8 +518,8 @@ export function TransportadorasRotas() {
                 <button type="button" className="btn btn--ghost" onClick={() => setModalRota(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  <Save size={16} /> Salvar Rota
+                <button type="submit" className="btn btn--primary" disabled={salvando}>
+                  <Save size={16} /> {salvando ? 'Salvando...' : 'Salvar Rota'}
                 </button>
               </div>
             </form>
@@ -630,8 +667,8 @@ export function TransportadorasRotas() {
                   <button type="button" className="btn btn--ghost" onClick={() => setModalTransp(false)}>
                     Cancelar
                   </button>
-                  <button type="submit" className="btn btn--primary">
-                    <Save size={16} /> Salvar Transportadora
+                  <button type="submit" className="btn btn--primary" disabled={salvando}>
+                    <Save size={16} /> {salvando ? 'Salvando...' : 'Salvar Transportadora'}
                   </button>
                 </div>
               </div>
@@ -758,8 +795,8 @@ export function TransportadorasRotas() {
                         Cancelar Edição
                       </button>
                     )}
-                    <button type="submit" className="btn btn--primary btn--sm">
-                      <Save size={14} /> {formVeic.id ? 'Atualizar Veículo' : 'Adicionar Veículo'}
+                    <button type="submit" className="btn btn--primary btn--sm" disabled={salvando}>
+                      <Save size={14} /> {salvando ? 'Salvando...' : (formVeic.id ? 'Atualizar Veículo' : 'Adicionar Veículo')}
                     </button>
                   </div>
                 </div>

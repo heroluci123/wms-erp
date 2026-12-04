@@ -1048,7 +1048,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
       await conn.db.transaction(async (tx) => {
         for (const c of body.caixas!) {
           const ean = String(c.ean_caixa || '').trim()
-          const end = String(c.endereco || 'DOCA').trim().toUpperCase()
+          const end = String(c.endereco || 'REC').trim().toUpperCase()
           const prodId = parseUuidOrBadRequest(c.produto_id, 'produto_id')
           if (!ean) throw new HttpError(400, 'EAN da caixa é obrigatório na carga inicial.')
 
@@ -1274,16 +1274,16 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
 
       await tx
         .update(paletes)
-        .set({ status: 'FECHADO', enderecoAtual: 'DOCA', ultimoOperador: ctx.operador.nome })
+        .set({ status: 'FECHADO', enderecoAtual: 'REC', ultimoOperador: ctx.operador.nome })
         .where(eq(paletes.id, paleteId))
 
       await tx
         .update(estoqueCaixas)
-        .set({ endereco: 'DOCA', updatedAt: new Date() })
+        .set({ endereco: 'REC', updatedAt: new Date() })
         .where(
           and(
             eq(estoqueCaixas.paleteId, paleteId),
-            sql`(${estoqueCaixas.endereco} IS NULL OR ${estoqueCaixas.endereco} = 'REC')`,
+            sql`(${estoqueCaixas.endereco} IS NULL OR ${estoqueCaixas.endereco} = '' OR UPPER(${estoqueCaixas.endereco}) = 'DOCA')`,
           ),
         )
 
@@ -2757,7 +2757,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
         throw new HttpError(409, `Caixa original já está com status "${orig.status}".`)
       }
 
-      const enderecoFinal = orig.endereco || orig.palete_endereco || 'DOCA'
+      const enderecoFinal = orig.endereco || orig.palete_endereco || 'REC'
       await assertEnderecosNaoBloqueados(tx, ctx.tenantId, ctx.filialId, [enderecoFinal])
 
       const loteFinal = String(

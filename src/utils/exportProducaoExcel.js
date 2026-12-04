@@ -1,5 +1,3 @@
-import ExcelJS from 'exceljs'
-
 function toExcelDateOnly(str) {
   if (!str) return null
   if (str instanceof Date) {
@@ -46,6 +44,7 @@ export async function exportProducaoExcel({
   dataFim = '',
   opSelecionadaLabel = '',
 }) {
+  const { default: ExcelJS } = await import('exceljs')
   const wb = new ExcelJS.Workbook()
   wb.creator = 'WMSphere ERP — Tricarnes'
   wb.created = new Date()
@@ -143,7 +142,7 @@ export async function exportProducaoExcel({
     row.getCell(3).value = dtOp
     row.getCell(4).value = op.criado_por_nome || op.operador_nome || '-'
     row.getCell(5).value = op.status || '-'
-    row.getCell(6).value = op.cliente || 'PAVAN'
+    row.getCell(6).value = op.cliente || 'INTERNO'
     row.getCell(7).value = entCx
     row.getCell(8).value = entBruto
     row.getCell(9).value = entLiq

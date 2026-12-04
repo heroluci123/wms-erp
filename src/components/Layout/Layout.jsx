@@ -4,8 +4,7 @@ import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
 import { useAppStore } from '../../store/appStore'
 import { ToastContainer } from '../shared/ToastContainer'
 import { validarSessaoServidor } from '../../lib/authGuard'
-import { apiRequest, isApiEnabled, isAmbienteTesteLocal } from '../../lib/apiClient'
-import { getLegacyTursoCredentials } from '../../lib/db'
+import { isApiEnabled, isAmbienteTesteLocal } from '../../lib/apiClient'
 import { cadastrosQueries } from '../../queries/cadastros'
 import { operadoresQueries } from '../../queries/operadores'
 import { isCliente, isMaster, temPermissao } from '../../utils/permissoes'
@@ -1239,8 +1238,8 @@ export function Layout() {
   } = useAppStore()
   const navigate = useNavigate()
   const location = useLocation()
-  const migracaoAutoRef = useRef(false)
   const mainScrollRef = useRef(null)
+  const ultimaChecagemSessaoRef = useRef(0)
   const [isMobile, setIsMobile] = useState(window.innerWidth <= 768)
   const [buscaRapidaAberta, setBuscaRapidaAberta] = useState(false)
   const [menuMobileAberto, setMenuMobileAberto] = useState(false)
@@ -1312,39 +1311,13 @@ export function Layout() {
     }
   }, [operador, sessionToken, location.pathname, navigate])
 
-  useEffect(() => {
-    if (!operador || !sessionToken || Number(operador.deve_trocar_senha) === 1) return
-    if (!isApiEnabled() || !isMaster(operador) || migracaoAutoRef.current) return
-    migracaoAutoRef.current = true
-    ;(async () => {
-      try {
-        const st = await apiRequest('/api/system/golive-status')
-        // Dispara automaticamente APENAS em PostgreSQL de producao (driver === 'pg') ainda vazio (0 produtos),
-        // nunca puxando dados de testes do localhost!
-        if (st?.ambiente?.driver === 'pg' && Number(st?.pulso_operacional?.produtos_ativos ?? -1) === 0) {
-          toastSuccess('Restaurando dados da nuvem...', 'Importando estoque, pedidos e cadastros do Beef Container...')
-          const creds = getLegacyTursoCredentials()
-          const res = await apiRequest('/api/system/migrar-turso', {
-            method: 'POST',
-            body: creds,
-          })
-          const disp = res?.report?.estoqueDisponivel
-          toastSuccess(
-            'Estoque Beef Container restaurado!',
-            `${disp?.targetCount ?? 0} caixas disponíveis (${disp?.targetKg ?? '0'} kg) importadas com sucesso.`,
-          )
-          setTimeout(() => window.location.reload(), 900)
-        }
-      } catch (err) {
-        console.warn('[Auto-Migracao Turso]', err?.message)
-      }
-    })()
-  }, [operador, sessionToken, toastSuccess])
-
-  const checarSessao = useCallback(async () => {
+  const checarSessao = useCallback(async ({ force = false } = {}) => {
     if (!operador || !sessionToken) return
+    const agora = Date.now()
+    if (!force && agora - ultimaChecagemSessaoRef.current < 30000) return
+    ultimaChecagemSessaoRef.current = agora
     try {
-      const atualizado = await validarSessaoServidor({ forceFresh: true })
+      const atualizado = await validarSessaoServidor({ forceFresh: force })
       if (atualizado) {
         if (Number(atualizado.deve_trocar_senha) === 1) {
           setOperador(atualizado)
@@ -1365,13 +1338,13 @@ export function Layout() {
 
   useEffect(() => {
     if (!operador || !sessionToken) return
-    checarSessao()
+    checarSessao({ force: false })
   }, [location.pathname, checarSessao])
 
   useEffect(() => {
     if (!operador || !sessionToken) return
-    const timer = setInterval(checarSessao, 15000)
-    const onFocus = () => checarSessao()
+    const timer = setInterval(() => checarSessao({ force: true }), 180000)
+    const onFocus = () => checarSessao({ force: false })
     window.addEventListener('focus', onFocus)
     return () => {
       clearInterval(timer)

@@ -1,5 +1,4 @@
 import { apiRequest, buildQueryString, isApiEnabled } from '../lib/apiClient'
-import { db } from '../lib/db'
 
 function exigirApi(recurso) {
   if (!isApiEnabled()) {
@@ -54,13 +53,9 @@ export const cadastrosQueries = {
 
   // ── CLIENTES & ESPECIFICACOES ─────────────────────────────────────────────
   async listarClientes({ incluirInativos = false } = {}) {
-    if (isApiEnabled()) {
-      const qs = buildQueryString({ incluir_inativos: incluirInativos ? '1' : undefined })
-      return (await apiRequest(`/api/cadastros/clientes${qs}`)).data || []
-    }
-    const where = incluirInativos ? '' : 'WHERE ativo = 1 '
-    const res = await db.execute(`SELECT * FROM clientes ${where}ORDER BY is_padrao DESC, razao_social ASC`)
-    return res.rows || []
+    if (!isApiEnabled()) return []
+    const qs = buildQueryString({ incluir_inativos: incluirInativos ? '1' : undefined })
+    return (await apiRequest(`/api/cadastros/clientes${qs}`)).data || []
   },
 
   async salvarCliente(dados) {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import { useNavigate } from 'react-router-dom'
 import QRCode from 'qrcode'
 import {
@@ -106,6 +107,7 @@ function calcOcupacaoInfo(pesoKg, capKg, tolPct = 10) {
 export function Roteirizacao() {
   const navigate = useNavigate()
   const { operador, toastSuccess, toastError, toastWarning, confirmar } = useAppStore()
+  const { submitting: salvandoForm, run: executarEnvio } = useSubmitLock()
   const apiAtiva = isApiEnabled()
 
   const podeGerir = temAlgumaPermissao(operador, ['roteirizacao', 'pedidos', 'transportadoras'])
@@ -1074,7 +1076,7 @@ export function Roteirizacao() {
           {/* ABA MONTAGEM & ORDEM */}
           {abaDetalhe === 'MONTAGEM' && podeGerir && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <form className="card" style={{ padding: 16 }} onSubmit={handleSalvarDadosEmbarque}>
+              <form className="card" style={{ padding: 16 }} onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleSalvarDadosEmbarque(e)) }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 10 }}>
                   <div>
                     <label className="form-label">Data Embarque</label>
@@ -1185,8 +1187,8 @@ export function Roteirizacao() {
                     value={formDados.observacoes}
                     onChange={(e) => setFormDados((f) => ({ ...f, observacoes: e.target.value }))}
                   />
-                  <button type="submit" className="btn btn--primary btn--sm">
-                    Salvar Dados do Roteiro
+                  <button type="submit" className="btn btn--primary btn--sm" disabled={salvandoForm}>
+                    {salvandoForm ? 'Salvando...' : 'Salvar Dados do Roteiro'}
                   </button>
                 </div>
               </form>
@@ -1975,7 +1977,7 @@ export function Roteirizacao() {
             <p className="text-muted text-sm" style={{ marginBottom: 12 }}>
               Informe a temperatura do baú do veículo (°C) antes de confirmar a primeira caixa para que já saia impressa no romaneio pós-bipagem.
             </p>
-            <form onSubmit={handleConfirmarModalTemperatura} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleConfirmarModalTemperatura(e)) }} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label className="form-label">Temperatura (°C) *</label>
                 <input
@@ -1997,8 +1999,8 @@ export function Roteirizacao() {
                 >
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  <CheckCircle2 size={15} /> Salvar Temp. e Bipar Caixa
+                <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
+                  <CheckCircle2 size={15} /> {salvandoForm ? 'Salvando...' : 'Salvar Temp. e Bipar Caixa'}
                 </button>
               </div>
             </form>

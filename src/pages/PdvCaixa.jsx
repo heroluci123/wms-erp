@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import QRCode from 'qrcode'
 import {
   ArrowDownCircle,
@@ -50,6 +51,7 @@ const FORMAS_PAG = [
 
 export function PdvCaixa() {
   const { operador, filiaisDisponiveis, filialAtivaId, toastSuccess, toastError, toastWarning } = useAppStore()
+  const { submitting: salvandoForm, run: executarEnvio } = useSubmitLock()
 
   const filialAtual = useMemo(
     () => (filiaisDisponiveis || []).find((f) => String(f.id) === String(filialAtivaId)),
@@ -693,7 +695,7 @@ export function PdvCaixa() {
             </div>
           </div>
 
-          <form onSubmit={handleAbrirCaixa} className="flex flex-col gap-14">
+          <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleAbrirCaixa(e)) }} className="flex flex-col gap-14">
             <div className="form-group">
               <label className="form-label">Fundo de Troco / Abertura em Dinheiro (R$)</label>
               <input
@@ -725,8 +727,8 @@ export function PdvCaixa() {
               </div>
             )}
 
-            <button type="submit" className="btn btn--success" style={{ height: 46, fontSize: 15, fontWeight: 700 }}>
-              <Unlock size={18} /> Abrir Turno do Caixa
+            <button type="submit" className="btn btn--success" disabled={salvandoForm} style={{ height: 46, fontSize: 15, fontWeight: 700 }}>
+              <Unlock size={18} /> {salvandoForm ? 'Abrindo...' : 'Abrir Turno do Caixa'}
             </button>
           </form>
         </div>
@@ -2080,7 +2082,7 @@ export function PdvCaixa() {
                 </table>
               </div>
             ) : (
-              <form onSubmit={handleMovimento} style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleMovimento(e)) }} style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {modalMov === 'FECHAR' ? (
                   <>
                     <div className="p-12 rounded" style={{ background: 'var(--bg-2)', border: '1px solid var(--border)', fontSize: 13 }}>
@@ -2127,8 +2129,8 @@ export function PdvCaixa() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                   <button type="button" className="btn btn--ghost" onClick={() => setModalMov(null)}>Cancelar</button>
-                  <button type="submit" className={`btn ${modalMov === 'FECHAR' ? 'btn--danger' : 'btn--primary'}`}>
-                    Confirmar
+                  <button type="submit" disabled={salvandoForm} className={`btn ${modalMov === 'FECHAR' ? 'btn--danger' : 'btn--primary'}`}>
+                    {salvandoForm ? 'Processando...' : 'Confirmar'}
                   </button>
                 </div>
               </form>

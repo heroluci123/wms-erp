@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import {
   Archive,
@@ -169,6 +170,7 @@ export function Fiscal() {
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const { toastSuccess, toastError, toastWarning, confirmar } = useAppStore()
+  const { submitting: salvandoForm, run: executarEnvio } = useSubmitLock()
   const apiAtiva = isApiEnabled()
 
   const abaInicialUrl = String(searchParams.get('aba') || location.state?.aba || '').toUpperCase()
@@ -1562,7 +1564,7 @@ export function Fiscal() {
             gap: 16,
           }}
         >
-          <form className="card" style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }} onSubmit={handleInutilizar}>
+          <form className="card" style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }} onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleInutilizar(e)) }}>
             <h3 className="text-sm font-bold m-0">Inutilizar Faixa de Numeração SEFAZ</h3>
             <p className="text-xs text-muted m-0">
               Utilize quando houver quebra/pulo de sequência de numeração de NF-e (55) ou NFC-e (65).
@@ -1627,8 +1629,8 @@ export function Fiscal() {
                 onChange={(e) => setInutForm({ ...inutForm, justificativa: e.target.value })}
               />
             </div>
-            <button type="submit" className="btn btn--warning">
-              Registrar Inutilização
+            <button type="submit" className="btn btn--warning" disabled={salvandoForm}>
+              {salvandoForm ? 'Registrando...' : 'Registrar Inutilização'}
             </button>
           </form>
 
@@ -2306,7 +2308,7 @@ export function Fiscal() {
                 <X size={18} />
               </button>
             </div>
-            <form style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }} onSubmit={confirmarEventoModal}>
+            <form style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }} onSubmit={(e) => { e.preventDefault(); executarEnvio(() => confirmarEventoModal(e)) }}>
               <div>
                 <label className="form-label">
                   {modalEvento.tipo === 'CANCELAR'
@@ -2333,9 +2335,10 @@ export function Fiscal() {
                 </button>
                 <button
                   type="submit"
+                  disabled={salvandoForm}
                   className={`btn ${modalEvento.tipo === 'CANCELAR' ? 'btn--danger' : 'btn--primary'}`}
                 >
-                  {modalEvento.tipo === 'CANCELAR' ? 'Confirmar Cancelamento' : 'Transmitir CC-e'}
+                  {salvandoForm ? 'Processando...' : (modalEvento.tipo === 'CANCELAR' ? 'Confirmar Cancelamento' : 'Transmitir CC-e')}
                 </button>
               </div>
             </form>

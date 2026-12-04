@@ -1005,7 +1005,7 @@ export function Pedidos() {
     }))
 
     const cliId = clienteAtivo?.id || null
-    const cliNome = clienteAtivo?.razao_social || 'BEEF CONTAINER LIMITADA'
+    const cliNome = clienteAtivo?.razao_social || 'Cliente não informado'
     const tituloFinal = titulo.trim() || gerarTituloAutomaticoLocal(cliNome, previsaoEntrega)
     const editEmOperacao = Boolean(
       editId && ['EM_SEPARACAO', 'AGUARDANDO_CONFERENCIA', 'EM_CONFERENCIA'].includes(editStatus)
@@ -1320,7 +1320,7 @@ export function Pedidos() {
   const totalFormDesconto = Number(itensForm.reduce((s, i) => s + calcularValoresItem(i).descontoTotal, 0).toFixed(2))
   const totalFormValor = Math.max(0, Number((totalFormBruto - totalFormDesconto).toFixed(2)))
   const tituloAutomaticoPreview = gerarTituloAutomaticoLocal(
-    clienteAtivo?.razao_social || 'BEEF CONTAINER LIMITADA',
+    clienteAtivo?.razao_social || 'Cliente',
     previsaoEntrega
   )
 
@@ -1489,7 +1489,7 @@ export function Pedidos() {
                 <div style={{ position: 'relative' }}>
                   <input
                     className="form-input"
-                    placeholder="PED-0001, BEEF CONTAINER, Título..."
+                    placeholder="PED-0001, Cliente, Título..."
                     value={filtroBusca}
                     onChange={(e) => setFiltroBusca(e.target.value)}
                   />
@@ -1780,7 +1780,7 @@ export function Pedidos() {
                           <td>
                             <div style={{ fontWeight: 700 }}>{ped.titulo}</div>
                             <div className="text-muted text-xs">
-                              {ped.cliente || 'BEEF CONTAINER LIMITADA'} • Criado em {fmtDataHora(ped.created_at)} por <strong>{ped.criado_por_nome || '-'}</strong>{ped.setor_solicitante ? ` (${ped.setor_solicitante})` : ''}
+                              {ped.cliente || 'Cliente não informado'} • Criado em {fmtDataHora(ped.created_at)} por <strong>{ped.criado_por_nome || '-'}</strong>{ped.setor_solicitante ? ` (${ped.setor_solicitante})` : ''}
                               {Number(ped.cliente_nao_faturar || 0) === 1 && (
                                 <span className="badge badge--purple" style={{ fontSize: 10, marginLeft: 6 }}>
                                   Somente Estoque (Não Faturar)
@@ -2097,9 +2097,9 @@ export function Pedidos() {
                   Cliente Destinatário (Pré-selecionado automaticamente)
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span className="badge badge--info font-mono">Cód. {clienteAtivo?.codigo || '737'}</span>
+                  <span className="badge badge--info font-mono">Cód. {clienteAtivo?.codigo || '—'}</span>
                   <strong style={{ fontSize: '15px', color: '#f8fafc' }}>
-                    {clienteAtivo?.razao_social || 'BEEF CONTAINER LIMITADA'}
+                    {clienteAtivo?.razao_social || 'Selecione um cliente'}
                   </strong>
                   {Number(clienteAtivo?.is_padrao) === 1 && (
                     <span className="badge badge--success">Cliente Padrão</span>

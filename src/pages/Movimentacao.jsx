@@ -306,14 +306,19 @@ export function Movimentacao() {
       </div>
 
       {/* Abas */}
-      <div style={{ display:'flex', gap:4, marginBottom:24, borderBottom:'2px solid var(--border)', paddingBottom:0 }}>
-        {[['MOVIMENTAR','📦 Movimentar'],['HISTORICO','🕓 Histórico']].map(([id,label]) => (
-          <button key={id} onClick={() => setAbaAtiva(id)} style={{
-            padding:'8px 20px', border:'none', background:'transparent', cursor:'pointer', fontWeight:700, fontSize:13,
-            borderBottom: abaAtiva===id ? '2px solid var(--primary)' : '2px solid transparent',
-            color: abaAtiva===id ? 'var(--primary)' : 'var(--text-muted)',
-            marginBottom:-2
-          }}>{label}</button>
+      <div className="flex gap-8 mb-24 flex-wrap" style={{ borderBottom: '1px solid var(--border)', paddingBottom: 12 }}>
+        {[
+          ['MOVIMENTAR', '📦 Movimentar'],
+          ['HISTORICO', '🕓 Histórico'],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={`btn ${abaAtiva === id ? 'btn--primary' : 'btn--secondary'}`}
+            onClick={() => setAbaAtiva(id)}
+          >
+            {label}
+          </button>
         ))}
       </div>
 

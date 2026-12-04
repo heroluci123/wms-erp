@@ -2,10 +2,12 @@ import React, { useState, useEffect } from 'react'
 import { MapPin, Search, Plus, Edit2, Trash2, FileDown } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { temPermissao } from '../utils/permissoes'
-import * as locaisQueries from '../queries/locais.js';
+import { useSubmitLock } from '../hooks/useSubmitLock'
+import * as locaisQueries from '../queries/locais.js'
 
 export function Locais() {
   const { operador, toastSuccess, toastError } = useAppStore()
+  const { submitting: salvando, run: executarEnvio } = useSubmitLock()
   const [locais, setLocais] = useState([])
   const [busca, setBusca] = useState('')
   
@@ -26,23 +28,24 @@ export function Locais() {
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!temPermissao(operador, 'locais')) return toastError('Acesso Negado', 'Você não possui permissão para gerenciar locais.')
-    
-    try {
-      const payload = { ...formData, capacidade_max_caixas: parseFloat(formData.capacidade_max_caixas) || 0 }
-      if (isEditing) {
-        const res = await locaisQueries.atualizar(payload)
-        if (res.success) toastSuccess('Sucesso', 'Local atualizado.')
-        else return toastError('Erro', res.error)
-      } else {
-        const res = await locaisQueries.criar(payload)
-        if (res.success) toastSuccess('Sucesso', 'Local cadastrado.')
-        else return toastError('Erro', res.error)
+    await executarEnvio(async () => {
+      try {
+        const payload = { ...formData, capacidade_max_caixas: parseFloat(formData.capacidade_max_caixas) || 0 }
+        if (isEditing) {
+          const res = await locaisQueries.atualizar(payload)
+          if (res.success) toastSuccess('Sucesso', 'Local atualizado.')
+          else return toastError('Erro', res.error)
+        } else {
+          const res = await locaisQueries.criar(payload)
+          if (res.success) toastSuccess('Sucesso', 'Local cadastrado.')
+          else return toastError('Erro', res.error)
+        }
+        resetForm()
+        carregar()
+      } catch (err) {
+        toastError('Erro', err.message)
       }
-      resetForm()
-      carregar()
-    } catch (err) {
-      toastError('Erro', err.message)
-    }
+    })
   }
 
   const handleDelete = async (id) => {
@@ -158,7 +161,9 @@ export function Locais() {
             </div>
             <div className="flex gap-8 mt-8">
               {isEditing && <button type="button" className="btn btn--ghost w-full" onClick={resetForm}>Cancelar</button>}
-              <button type="submit" className="btn btn--primary w-full">{isEditing ? 'Salvar' : 'Cadastrar'}</button>
+              <button type="submit" className="btn btn--primary w-full" disabled={salvando}>
+                {salvando ? 'Salvando...' : (isEditing ? 'Salvar' : 'Cadastrar')}
+              </button>
             </div>
           </form>
         </div>

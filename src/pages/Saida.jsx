@@ -62,7 +62,7 @@ export function Saida() {
 
   // Emergência: romaneio avulso escondido
   const [mostrarEmergencia, setMostrarEmergencia] = useState(false)
-  const [avulsoCliente, setAvulsoCliente] = useState('PAVAN')
+  const [avulsoCliente, setAvulsoCliente] = useState('')
   const [avulsoPrevisao, setAvulsoPrevisao] = useState('')
 
   // Bipe na separação

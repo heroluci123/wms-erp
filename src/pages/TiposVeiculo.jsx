@@ -25,7 +25,7 @@ const FORM_INICIAL = {
 const fmtKg = (v) =>
   `${Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} kg`
 
-export function TiposVeiculo() {
+export function TiposVeiculo({ embedded = false } = {}) {
   const { toastSuccess, toastError, confirmar } = useAppStore()
   const [lista, setLista] = useState([])
   const [loading, setLoading] = useState(true)
@@ -111,21 +111,33 @@ export function TiposVeiculo() {
 
   return (
     <div className="fade-in">
-      <div className="page-header">
-        <div>
-          <h1 className="page-header__title flex items-center gap-12">
-            <Gauge className="text-primary" size={26} /> Tipos de Veículo &amp; Capacidade de Carga
-          </h1>
-          <p className="page-header__subtitle">
-            Cadastre os perfis de veículos da transportadora (Fiorino, Van, Caminhão, etc.) e defina o peso limite e margem de tolerância para roteirização
-          </p>
+      {embedded ? (
+        <div className="flex justify-between items-center flex-wrap gap-12 mb-16">
+          <div className="text-sm text-muted">
+            Perfis de capacidade de carga (Fiorino, Van, Caminhão, Carreta) e margem de tolerância usados na roteirização.
+          </div>
+          <button type="button" className="btn btn--primary" disabled={!isApiEnabled()} onClick={abrirNovo}>
+            <Plus size={18} /> Novo Tipo de Veículo
+          </button>
         </div>
-        <button className="btn btn--primary" disabled={!isApiEnabled()} onClick={abrirNovo}>
-          <Plus size={18} /> Novo Tipo de Veículo
-        </button>
-      </div>
-
-      <ApiModeRequiredBanner modulo="Tipos de Veículo" />
+      ) : (
+        <>
+          <div className="page-header">
+            <div>
+              <h1 className="page-header__title flex items-center gap-12">
+                <Gauge className="text-primary" size={26} /> Tipos de Veículo &amp; Capacidade de Carga
+              </h1>
+              <p className="page-header__subtitle">
+                Cadastre os perfis de veículos da transportadora (Fiorino, Van, Caminhão, etc.) e defina o peso limite e margem de tolerância para roteirização
+              </p>
+            </div>
+            <button type="button" className="btn btn--primary" disabled={!isApiEnabled()} onClick={abrirNovo}>
+              <Plus size={18} /> Novo Tipo de Veículo
+            </button>
+          </div>
+          <ApiModeRequiredBanner modulo="Tipos de Veículo" />
+        </>
+      )}
 
       <div className="table-container">
         {loading ? (

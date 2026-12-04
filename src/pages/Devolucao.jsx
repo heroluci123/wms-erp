@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import {
   RotateCcw,
   Barcode,
@@ -54,6 +55,7 @@ const STATUS_FISCAL_BADGE = {
 
 export function Devolucao() {
   const { operador, toastSuccess, toastError, toastWarning, confirmar } = useAppStore()
+  const { submitting: salvandoForm, run: executarEnvio } = useSubmitLock()
   const podeRegistrar = temAlgumaPermissao(operador, ['devolucao', 'saida', 'expedicao', 'recebimento'])
   const podeHistoricoFiscal = temAlgumaPermissao(operador, ['devolucao_fiscal', 'pedidos', 'financeiro_pedidos'])
   const podeConsultar = podeRegistrar || podeHistoricoFiscal
@@ -1088,7 +1090,7 @@ export function Devolucao() {
               Pedido origem: <strong>{modalFiscalDev.pedido_codigo || '-'}</strong> • Valor estimado:{' '}
               <strong>{fmtMoeda(modalFiscalDev.valor_estimado)}</strong>
             </p>
-            <form onSubmit={handleSalvarFiscal} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleSalvarFiscal(e)) }} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label className="form-label">Status Fiscal</label>
                 <select
@@ -1125,8 +1127,8 @@ export function Devolucao() {
                 <button type="button" className="btn btn--secondary" onClick={() => setModalFiscalDev(null)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  <CheckCircle2 size={15} /> Confirmar Baixa Fiscal
+                <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
+                  <CheckCircle2 size={15} /> {salvandoForm ? 'Confirmando...' : 'Confirmar Baixa Fiscal'}
                 </button>
               </div>
             </form>

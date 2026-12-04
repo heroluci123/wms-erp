@@ -1,4 +1,6 @@
-import ExcelJS from 'exceljs';
+function isEnderecoProducao(end) {
+  return String(end || '').toUpperCase().includes('PRODU');
+}
 
 function toExcelDateOnly(str) {
   if (!str) return null;
@@ -70,6 +72,7 @@ export async function exportRelatorioWmsExcel({
   dataInicio = '',
   dataFim = ''
 }) {
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
   wb.creator = 'WMSphere ERP';
   wb.created = new Date();
@@ -266,8 +269,7 @@ export async function exportRelatorioWmsExcel({
       } else if (
         origemRaw === 'PRODUCAO' ||
         item.origem_operacao === 'PRODUCAO' ||
-        item.endereco === 'PRODUÇÃO PAVAN' ||
-        item.endereco === 'PRODUCAO'
+        isEnderecoProducao(item.endereco)
       ) {
         origemDoc = 'PRODUÇÃO';
       } else {
@@ -693,7 +695,7 @@ export async function exportRelatorioWmsExcel({
     const desc = String(item.produto_descricao || '');
     const key = `${cod}__${desc}`;
     const origemRaw = String(item.origem_tipo || '').toUpperCase();
-    const origLabel = origemRaw === 'PRODUCAO' || item.origem_operacao === 'PRODUCAO' || item.endereco === 'PRODUÇÃO PAVAN' || item.endereco === 'PRODUCAO'
+    const origLabel = origemRaw === 'PRODUCAO' || item.origem_operacao === 'PRODUCAO' || isEnderecoProducao(item.endereco)
       ? 'Retorno de Produção'
       : 'Recebimento / Carga';
     const liq = Number(item.peso_kg || 0);
@@ -1213,7 +1215,7 @@ export async function exportRelatorioWmsExcel({
     const tara = Number(item.tara_kg || 0);
     const bruto = item.peso_bruto_kg != null ? Number(item.peso_bruto_kg) : Number((liq + tara).toFixed(2));
     const origemRaw = String(item.origem_tipo || '').toUpperCase();
-    const origem = origemRaw === 'PRODUCAO' || item.origem_operacao === 'PRODUCAO' || item.endereco === 'PRODUÇÃO PAVAN' || item.endereco === 'PRODUCAO'
+    const origem = origemRaw === 'PRODUCAO' || item.origem_operacao === 'PRODUCAO' || isEnderecoProducao(item.endereco)
       ? 'RETORNO DE PRODUÇÃO'
       : (origemRaw || item.origem_operacao || 'CARGA / RECEBIMENTO');
 

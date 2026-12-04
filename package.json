@@ -13,8 +13,6 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@libsql/client": "^0.17.4",
-    "better-sqlite3": "^12.11.1",
     "date-fns": "^3.6.0",
     "dotenv": "^17.4.2",
     "electron-store": "^8.1.0",
@@ -24,7 +22,6 @@
     "jsqr": "^1.4.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.395.0",
-    "oracledb": "^7.0.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -43,23 +40,18 @@
     "wait-on": "^7.2.0"
   },
   "build": {
-    "appId": "com.wms.erp.logistica",
-    "productName": "WMS Logística",
+    "appId": "com.wmsphere.desktop",
+    "productName": "WMSphere Desktop",
     "icon": "assets/icon.ico",
     "asar": true,
     "electronVersion": "31.7.7",
     "directories": {
       "output": "dist-electron"
     },
-    "npmRebuild": true,
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "node_modules/**/*",
       "assets/**/*"
-    ],
-    "asarUnpack": [
-      "node_modules/better-sqlite3/**/*"
     ],
     "win": {
       "target": [
@@ -77,7 +69,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "WMS Logística",
+      "shortcutName": "WMSphere Desktop",
       "installerIcon": "assets/icon.ico",
       "uninstallerIcon": "assets/icon.ico"
     },
@@ -87,9 +79,6 @@
       "repo": "wms-erp",
       "private": true,
       "releaseType": "release"
-    },
-    "extraFiles": [
-      ".env"
-    ]
+    }
   }
 }

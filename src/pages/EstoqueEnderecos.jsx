@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { FileDown, Search, RefreshCw, Layers } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
+import { temPermissao } from '../utils/permissoes'
 import * as estoqueQueries from '../queries/estoque.js'
 import { format, differenceInDays } from 'date-fns'
 import { CurvaBadge, EnderecoBadge } from '../components/shared/Badge'
@@ -15,7 +16,7 @@ function downloadCSV(content) {
 
 export function EstoqueEnderecos() {
   const { operador } = useAppStore()
-  const isExecutivo = !!(operador?.permissoes?.dashboard_executivo)
+  const isExecutivo = temPermissao(operador, 'dashboard_executivo')
 
   const [estoque, setEstoque] = useState([])
   const [loading, setLoading] = useState(true)

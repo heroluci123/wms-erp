@@ -1,11 +1,29 @@
 import React, { useState, useEffect, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Search, Package, Box, MapPin, Activity, History, ChevronDown, ChevronRight, Clock, FileDown } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import * as produtosQueries from '../queries/produtos.js'
 import * as consultaQueries from '../queries/consulta.js'
+import { ConsultaEndereco } from './ConsultaEndereco'
 
 export function ConsultaEstoque() {
   const { toastError, toastSuccess } = useAppStore()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [modoConsulta, setModoConsulta] = useState(() =>
+    searchParams.get('aba') === 'endereco' ? 'endereco' : 'produto',
+  )
+
+  useEffect(() => {
+    const abaParam = searchParams.get('aba')
+    if (abaParam === 'endereco') setModoConsulta('endereco')
+    else if (abaParam === 'produto') setModoConsulta('produto')
+  }, [searchParams])
+
+  const trocarModoConsulta = (novoModo) => {
+    setModoConsulta(novoModo)
+    if (novoModo === 'endereco') setSearchParams({ aba: 'endereco' }, { replace: true })
+    else setSearchParams({}, { replace: true })
+  }
   
   // Search state
   const [searchTerm, setSearchTerm] = useState('')
@@ -171,18 +189,46 @@ export function ConsultaEstoque() {
 
   return (
     <div style={{ maxWidth: 1000, margin: '0 auto', paddingBottom: 40 }}>
-      <div className="page-header mb-24 flex justify-between items-start flex-wrap gap-12">
+      <div className="page-header mb-16 flex justify-between items-start flex-wrap gap-12">
         <div>
           <h1 className="page-header__title flex items-center gap-12">
-            <Search size={28} /> Consulta de Estoque
+            <Search size={28} /> Consulta de Estoque &amp; Endereço
           </h1>
-          <p className="page-header__subtitle">Pesquise por EAN (Caixa) ou por Produto (SKU/Descrição) para ver o inventário completo.</p>
+          <p className="page-header__subtitle">
+            {modoConsulta === 'endereco'
+              ? 'Raio-X em tempo real — bipe ou digite um endereço físico para ver tudo que está lá.'
+              : 'Pesquise por EAN (Caixa) ou por Produto (SKU/Descrição) para ver saldo, endereços e rastreabilidade.'}
+          </p>
         </div>
-        <button onClick={handleExportarCSVSKU} className="btn btn--secondary flex items-center gap-8" disabled={loading}>
-          <FileDown size={16} /> Exportar CSV
+        {modoConsulta === 'produto' && (
+          <button onClick={handleExportarCSVSKU} className="btn btn--secondary flex items-center gap-8" disabled={loading}>
+            <FileDown size={16} /> Exportar CSV
+          </button>
+        )}
+      </div>
+
+      {/* Abas unificadas: Produto/Caixa vs Raio-X por Endereço */}
+      <div className="flex gap-8 mb-20 flex-wrap" style={{ borderBottom: '1px solid var(--border)', paddingBottom: 12 }}>
+        <button
+          type="button"
+          className={`btn ${modoConsulta === 'produto' ? 'btn--primary' : 'btn--secondary'}`}
+          onClick={() => trocarModoConsulta('produto')}
+        >
+          <Package size={16} /> Por Produto / Caixa (EAN)
+        </button>
+        <button
+          type="button"
+          className={`btn ${modoConsulta === 'endereco' ? 'btn--primary' : 'btn--secondary'}`}
+          onClick={() => trocarModoConsulta('endereco')}
+        >
+          <MapPin size={16} /> Por Endereço (Raio-X)
         </button>
       </div>
 
+      {modoConsulta === 'endereco' ? (
+        <ConsultaEndereco embedded />
+      ) : (
+        <>
       {/* --- BARRA DE BUSCA HÍBRIDA --- */}
       <div className="card p-24 mb-24" style={{ overflow: 'visible', position: 'relative' }}>
         <form onSubmit={handleBuscarEan} className="flex gap-12 items-end">
@@ -478,6 +524,8 @@ export function ConsultaEstoque() {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   )

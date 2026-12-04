@@ -2431,8 +2431,10 @@ export async function runMigrationsAndSeed(conn: DbConnection): Promise<SeedDefa
     .limit(1)
 
   if (masterRows.length === 0) {
-    const hash7410 = await hashSenha('7410')
-    const hashPin1234 = await hashSenha('1234')
+    const senhaInicial = process.env.INITIAL_MASTER_PASSWORD || '7410'
+    const pinInicial = process.env.INITIAL_MASTER_PIN || '1234'
+    const hashInicial = await hashSenha(senhaInicial)
+    const hashPinInicial = await hashSenha(pinInicial)
     const masterPerms = PERFIS_SISTEMA_BASE.find((p) => p.codigo === 'MASTER')!.permissoes
     await db.insert(operadores).values({
       id: uuidv7(),
@@ -2442,8 +2444,8 @@ export async function runMigrationsAndSeed(conn: DbConnection): Promise<SeedDefa
       nome: 'Luciano',
       login: 'Luciano',
       pin: '****',
-      pinGerencialHash: hashPin1234,
-      senhaHash: hash7410,
+      pinGerencialHash: hashPinInicial,
+      senhaHash: hashInicial,
       perfil: 'MASTER',
       nivel: 'MASTER',
       setor: 'Diretoria / Master',

@@ -12,6 +12,7 @@ import { CurvaBadge, EnderecoBadge } from '../components/shared/Badge'
 import { format, parseISO, subDays, startOfMonth, endOfMonth, startOfYear } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
 import { useAppStore } from '../store/appStore'
+import { temPermissao } from '../utils/permissoes'
 import * as estoqueQueries from '../queries/estoque.js'
 import * as movimentacoesQueries from '../queries/movimentacoes.js'
 
@@ -85,7 +86,7 @@ const PRESETS = [
 // ─── Componente principal ────────────────────────────────────────────────────
 export function Dashboard() {
   const { operador } = useAppStore()
-  const isExecutivo = !!(operador?.permissoes?.dashboard_executivo)
+  const isExecutivo = temPermissao(operador, 'dashboard_executivo')
 
   const [incluirInsumos, setIncluirInsumos] = useState(false)
   const [kpis, setKpis]       = useState(null)
@@ -197,13 +198,15 @@ export function Dashboard() {
             </div>
             <div className="flex gap-8 flex-wrap">
               {PRESETS.map((p, i) => (
-                <button key={i} onClick={() => aplicarPreset(i)} style={{
-                  padding: '5px 14px', borderRadius: 20, fontSize: 12, fontWeight: 600, border: '1.5px solid',
-                  borderColor: presetAtivo === i ? 'var(--accent)' : 'var(--border)',
-                  background: presetAtivo === i ? 'var(--accent-muted)' : 'transparent',
-                  color: presetAtivo === i ? 'var(--accent)' : 'var(--text-muted)',
-                  cursor: 'pointer', transition: 'all 0.15s'
-                }}>{p.label}</button>
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => aplicarPreset(i)}
+                  className={`btn btn--sm ${presetAtivo === i ? 'btn--primary' : 'btn--ghost'}`}
+                  style={{ borderRadius: 20 }}
+                >
+                  {p.label}
+                </button>
               ))}
             </div>
             <div className="flex items-center gap-8 ml-auto">

@@ -24,9 +24,12 @@ const ORIGEM_BADGE = {
 
 const STATUS_COR = {
   DISPONIVEL: '#4ade80',
+  RESERVADA: '#facc15',
   SEPARACAO: '#facc15',
   CONSUMIDA: '#fb923c',
+  SAIDA: '#38bdf8',
   EXPEDIDA: '#38bdf8',
+  BLOQUEADO: '#ef4444',
 }
 
 export function ReimpressaoEtiquetas() {
@@ -204,7 +207,7 @@ export function ReimpressaoEtiquetas() {
                   fontSize: 12, fontWeight: 700,
                   color: STATUS_COR[caixaSelecionada.status] || 'var(--text-primary)',
                 }}>
-                  Status: {caixaSelecionada.status === 'RESERVADA' ? 'RESERVADO' : (caixaSelecionada.status || 'DISPONIVEL')} • Endereço: {caixaSelecionada.endereco || '-'}
+                  Status: {caixaSelecionada.status === 'RESERVADA' ? 'RESERVADO' : caixaSelecionada.status === 'SAIDA' ? 'EXPEDIDA' : (caixaSelecionada.status || 'DISPONIVEL')} • Endereço: {caixaSelecionada.endereco || '-'}
                   {caixaSelecionada.status === 'RESERVADA' && caixaSelecionada.cliente_reservado_nome
                     ? ` • ${caixaSelecionada.cliente_reservado_nome} (${caixaSelecionada.pedido_reservado_codigo || caixaSelecionada.romaneio_reservado_codigo || ''})`
                     : ''}
@@ -452,7 +455,7 @@ export function ReimpressaoEtiquetas() {
                     <td className="font-bold" style={{ color: '#4ade80' }}>{fmtKg2(item.peso_kg)}</td>
                     <td>
                       <span style={{ fontSize: 11, fontWeight: 700, color: STATUS_COR[item.status] || 'var(--text-secondary)' }}>
-                        {item.status === 'RESERVADA' ? 'RESERVADO' : (item.status || 'DISPONIVEL')}
+                        {item.status === 'RESERVADA' ? 'RESERVADO' : item.status === 'SAIDA' ? 'EXPEDIDA' : (item.status || 'DISPONIVEL')}
                       </span>
                       {item.status === 'RESERVADA' && item.cliente_reservado_nome && (
                         <div className="text-xs text-muted" style={{ fontSize: 10 }}>

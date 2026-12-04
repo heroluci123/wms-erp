@@ -12,21 +12,21 @@ const STATUS_LABELS = {
 }
 
 const CLIENTE_PADRAO_FALLBACK = {
-  codigo: '737',
-  razao_social: 'BEEF CONTAINER LIMITADA',
-  nome_fantasia: 'BEEF CONTAINER LIMITADA',
-  cnpj_cpf: '54.142.043/0001-30',
-  inscricao_estadual: '513236396113',
-  endereco: 'DOUTOR HEITOR NASCIMENTO DE 3/4 A 598/599',
-  numero: '581',
+  codigo: '-',
+  razao_social: 'Cliente não informado',
+  nome_fantasia: '',
+  cnpj_cpf: '',
+  inscricao_estadual: '',
+  endereco: '',
+  numero: '',
   complemento: '',
-  bairro: 'MORUMBI',
-  cep: '13140-729',
-  cidade: 'PAULINIA',
-  uf: 'SP',
+  bairro: '',
+  cep: '',
+  cidade: '',
+  uf: '',
   pais: 'BRASIL',
-  telefone: '(19)99199-231',
-  icms: 'CONTRIBUINTE'
+  telefone: '',
+  icms: ''
 }
 
 export function FolhaPedidoPrint({ pedido, onClose, autoPrint = true }) {

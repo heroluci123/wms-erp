@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import { useNavigate } from 'react-router-dom'
 import {
   BellRing,
@@ -41,6 +42,7 @@ const STATUS_BADGE = {
 
 export function CentralPendencias() {
   const { operador, toastSuccess, toastError } = useAppStore()
+  const { submitting: salvandoForm, run: executarEnvio } = useSubmitLock()
   const navigate = useNavigate()
   const podeDesbloquearPedido = temPermissao(operador, 'pedidos')
 
@@ -337,15 +339,17 @@ export function CentralPendencias() {
               className="p-20 flex flex-col gap-14"
               onSubmit={async (e) => {
                 e.preventDefault()
-                try {
-                  await pendenciasQueries.criar(formNovo)
-                  toastSuccess('Enviado', `Demanda encaminhada para ${formNovo.setor_destino}.`)
-                  setModalNovo(false)
-                  setFormNovo({ setor_destino: 'SUPPLY_CHAIN', tipo_pendencia: 'AVISO_SETOR', titulo: '', prioridade: 2 })
-                  carregar()
-                } catch (err) {
-                  toastError('Erro', err.message)
-                }
+                await executarEnvio(async () => {
+                  try {
+                    await pendenciasQueries.criar(formNovo)
+                    toastSuccess('Enviado', `Demanda encaminhada para ${formNovo.setor_destino}.`)
+                    setModalNovo(false)
+                    setFormNovo({ setor_destino: 'SUPPLY_CHAIN', tipo_pendencia: 'AVISO_SETOR', titulo: '', prioridade: 2 })
+                    carregar()
+                  } catch (err) {
+                    toastError('Erro', err.message)
+                  }
+                })
               }}
             >
               <div className="form-grid form-grid--2">
@@ -383,8 +387,8 @@ export function CentralPendencias() {
                 <button type="button" className="btn btn--ghost" onClick={() => setModalNovo(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  <ClipboardList size={15} /> Enviar para Fila do Setor
+                <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
+                  <ClipboardList size={15} /> {salvandoForm ? 'Enviando...' : 'Enviar para Fila do Setor'}
                 </button>
               </div>
             </form>

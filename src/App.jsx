@@ -1,70 +1,78 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
-import { ShieldAlert } from 'lucide-react'
+import { ShieldAlert, Loader2 } from 'lucide-react'
 import { Layout } from './components/Layout/Layout'
 import { useAppStore } from './store/appStore'
-import { isCliente, temPermissao, temAlgumaPermissao } from './utils/permissoes'
+import { isCliente, isMaster, temPermissao, temAlgumaPermissao } from './utils/permissoes'
 import { GlobalConfirmDialog } from './components/shared/ModalDialog'
-
-// Pages
 import { Login } from './pages/Login'
-import { Dashboard } from './pages/Dashboard'
-import { PortalCliente } from './pages/PortalCliente'
-import { Relatorios } from './pages/Relatorios'
-import { EstoqueEnderecos } from './pages/EstoqueEnderecos'
-import { Recebimento } from './pages/Recebimento'
-import { Movimentacao } from './pages/Movimentacao'
 
-import { Inventario } from './pages/Inventario'
-import { InventarioOperador } from './pages/InventarioOperador'
-import { InventarioConciliacao } from './pages/InventarioConciliacao'
-import { ConsultaEndereco } from './pages/ConsultaEndereco'
-import { ConsultaEstoque } from './pages/ConsultaEstoque'
-import { Produtos } from './pages/Produtos'
-import { Rastreabilidade } from './pages/Rastreabilidade'
-import { Producao } from './pages/Producao'
-import { Saida } from './pages/Saida'
-import { Pedidos } from './pages/Pedidos'
-import { Desmembramento } from './pages/Desmembramento'
-import { Locais } from './pages/Locais'
-import { Operadores } from './pages/Operadores'
-import { MapaCapacidade } from './pages/MapaCapacidade'
-import { ColetorHome } from './pages/ColetorHome'
-import { EanEditor } from './pages/EanEditor'
-import { EstoqueMinimo } from './pages/EstoqueMinimo'
-import { Taras } from './pages/Taras'
-import { ReimpressaoEtiquetas } from './pages/ReimpressaoEtiquetas'
-import { Clientes } from './pages/Clientes'
-import { Fornecedores } from './pages/Fornecedores'
-import { Vendedores } from './pages/Vendedores'
-import { TransportadorasRotas } from './pages/TransportadorasRotas'
-import { EmpresasFiliais } from './pages/EmpresasFiliais'
-import { ParametrosComerciais } from './pages/ParametrosComerciais'
-import { CentralPendencias } from './pages/CentralPendencias'
-import { WhatsappInbox } from './pages/WhatsappInbox'
-import { Compras } from './pages/Compras'
-import { MapaProducao } from './pages/MapaProducao'
-import { Devolucao } from './pages/Devolucao'
-import { Roteirizacao } from './pages/Roteirizacao'
-import { TiposVeiculo } from './pages/TiposVeiculo'
-import { MotoristaHub } from './pages/MotoristaHub'
-import { MotoristaRastreio } from './pages/MotoristaRastreio'
-import { PedidoRastreio } from './pages/PedidoRastreio'
-import { Financeiro } from './pages/Financeiro'
-import { DreGerencial } from './pages/DreGerencial'
-import { Fiscal } from './pages/Fiscal'
-import { PdvCaixa } from './pages/PdvCaixa'
-import { AcougueOperacao } from './pages/AcougueOperacao'
-import { GerenciadorAcougue } from './pages/GerenciadorAcougue'
-import { InventarioLoja } from './pages/InventarioLoja'
-import { ClientesVarejo } from './pages/ClientesVarejo'
-import { TabelasPreco } from './pages/TabelasPreco'
-import { EmporioEstoque } from './pages/EmporioEstoque'
-import { Interunidades } from './pages/Interunidades'
-import { InsumosColeta } from './pages/InsumosColeta'
-import { ForcaVendasMobile } from './pages/ForcaVendasMobile'
-import { GovernancaPerdas } from './pages/GovernancaPerdas'
-import { ManualGoLive } from './pages/ManualGoLive'
+// Helper de code-splitting para exports nomeados (carrega cada módulo sob demanda)
+const lazyNamed = (loader, name) => lazy(() => loader().then((m) => ({ default: m[name] })))
+
+// Pages (Lazy-loaded — bundle inicial enxuto para carregamento rápido no celular/4G)
+const Dashboard = lazyNamed(() => import('./pages/Dashboard'), 'Dashboard')
+const PortalCliente = lazyNamed(() => import('./pages/PortalCliente'), 'PortalCliente')
+const Relatorios = lazyNamed(() => import('./pages/Relatorios'), 'Relatorios')
+const EstoqueEnderecos = lazyNamed(() => import('./pages/EstoqueEnderecos'), 'EstoqueEnderecos')
+const Recebimento = lazyNamed(() => import('./pages/Recebimento'), 'Recebimento')
+const Movimentacao = lazyNamed(() => import('./pages/Movimentacao'), 'Movimentacao')
+const Inventario = lazyNamed(() => import('./pages/Inventario'), 'Inventario')
+const InventarioOperador = lazyNamed(() => import('./pages/InventarioOperador'), 'InventarioOperador')
+const InventarioConciliacao = lazyNamed(() => import('./pages/InventarioConciliacao'), 'InventarioConciliacao')
+const ConsultaEstoque = lazyNamed(() => import('./pages/ConsultaEstoque'), 'ConsultaEstoque')
+const Produtos = lazyNamed(() => import('./pages/Produtos'), 'Produtos')
+const Rastreabilidade = lazyNamed(() => import('./pages/Rastreabilidade'), 'Rastreabilidade')
+const Producao = lazyNamed(() => import('./pages/Producao'), 'Producao')
+const Saida = lazyNamed(() => import('./pages/Saida'), 'Saida')
+const Pedidos = lazyNamed(() => import('./pages/Pedidos'), 'Pedidos')
+const Desmembramento = lazyNamed(() => import('./pages/Desmembramento'), 'Desmembramento')
+const Locais = lazyNamed(() => import('./pages/Locais'), 'Locais')
+const Operadores = lazyNamed(() => import('./pages/Operadores'), 'Operadores')
+const MapaCapacidade = lazyNamed(() => import('./pages/MapaCapacidade'), 'MapaCapacidade')
+const ColetorHome = lazyNamed(() => import('./pages/ColetorHome'), 'ColetorHome')
+const EstoqueMinimo = lazyNamed(() => import('./pages/EstoqueMinimo'), 'EstoqueMinimo')
+const Taras = lazyNamed(() => import('./pages/Taras'), 'Taras')
+const ReimpressaoEtiquetas = lazyNamed(() => import('./pages/ReimpressaoEtiquetas'), 'ReimpressaoEtiquetas')
+const Clientes = lazyNamed(() => import('./pages/Clientes'), 'Clientes')
+const Fornecedores = lazyNamed(() => import('./pages/Fornecedores'), 'Fornecedores')
+const Vendedores = lazyNamed(() => import('./pages/Vendedores'), 'Vendedores')
+const TransportadorasRotas = lazyNamed(() => import('./pages/TransportadorasRotas'), 'TransportadorasRotas')
+const EmpresasFiliais = lazyNamed(() => import('./pages/EmpresasFiliais'), 'EmpresasFiliais')
+const ParametrosComerciais = lazyNamed(() => import('./pages/ParametrosComerciais'), 'ParametrosComerciais')
+const CentralPendencias = lazyNamed(() => import('./pages/CentralPendencias'), 'CentralPendencias')
+const WhatsappInbox = lazyNamed(() => import('./pages/WhatsappInbox'), 'WhatsappInbox')
+const Compras = lazyNamed(() => import('./pages/Compras'), 'Compras')
+const MapaProducao = lazyNamed(() => import('./pages/MapaProducao'), 'MapaProducao')
+const Devolucao = lazyNamed(() => import('./pages/Devolucao'), 'Devolucao')
+const Roteirizacao = lazyNamed(() => import('./pages/Roteirizacao'), 'Roteirizacao')
+const MotoristaHub = lazyNamed(() => import('./pages/MotoristaHub'), 'MotoristaHub')
+const MotoristaRastreio = lazyNamed(() => import('./pages/MotoristaRastreio'), 'MotoristaRastreio')
+const PedidoRastreio = lazyNamed(() => import('./pages/PedidoRastreio'), 'PedidoRastreio')
+const Financeiro = lazyNamed(() => import('./pages/Financeiro'), 'Financeiro')
+const DreGerencial = lazyNamed(() => import('./pages/DreGerencial'), 'DreGerencial')
+const Fiscal = lazyNamed(() => import('./pages/Fiscal'), 'Fiscal')
+const PdvCaixa = lazyNamed(() => import('./pages/PdvCaixa'), 'PdvCaixa')
+const AcougueOperacao = lazyNamed(() => import('./pages/AcougueOperacao'), 'AcougueOperacao')
+const GerenciadorAcougue = lazyNamed(() => import('./pages/GerenciadorAcougue'), 'GerenciadorAcougue')
+const InventarioLoja = lazyNamed(() => import('./pages/InventarioLoja'), 'InventarioLoja')
+const ClientesVarejo = lazyNamed(() => import('./pages/ClientesVarejo'), 'ClientesVarejo')
+const TabelasPreco = lazyNamed(() => import('./pages/TabelasPreco'), 'TabelasPreco')
+const EmporioEstoque = lazyNamed(() => import('./pages/EmporioEstoque'), 'EmporioEstoque')
+const Interunidades = lazyNamed(() => import('./pages/Interunidades'), 'Interunidades')
+const InsumosColeta = lazyNamed(() => import('./pages/InsumosColeta'), 'InsumosColeta')
+const ForcaVendasMobile = lazyNamed(() => import('./pages/ForcaVendasMobile'), 'ForcaVendasMobile')
+const GovernancaPerdas = lazyNamed(() => import('./pages/GovernancaPerdas'), 'GovernancaPerdas')
+const ManualGoLive = lazyNamed(() => import('./pages/ManualGoLive'), 'ManualGoLive')
+
+function PageLoader() {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: 260, gap: 10, color: 'var(--text-muted)' }}>
+      <Loader2 size={26} className="spin" style={{ color: 'var(--primary)' }} />
+      <span className="text-xs font-semibold">Carregando módulo...</span>
+    </div>
+  )
+}
 
 function AcessoNegado({ mensagem }) {
   return (
@@ -80,12 +88,16 @@ function AcessoNegado({ mensagem }) {
   )
 }
 
-function RequirePermissao({ permissoes = null, allowCliente = false, element }) {
+function RequirePermissao({ permissoes = null, allowCliente = false, masterOnly = false, element }) {
   const { operador } = useAppStore()
   if (!operador) return <Navigate to="/login" replace />
 
   if (isCliente(operador) && !allowCliente) {
     return <Navigate to="/portal-cliente" replace />
+  }
+
+  if (masterOnly && !isMaster(operador)) {
+    return <AcessoNegado />
   }
 
   if (Array.isArray(permissoes) && permissoes.length > 0 && !temAlgumaPermissao(operador, permissoes)) {
@@ -117,74 +129,75 @@ function HomeWrapper() {
 function App() {
   return (
     <Router>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/motorista" element={<MotoristaHub />} />
-        <Route path="/motorista/:qrToken" element={<MotoristaRastreio />} />
-        <Route path="/rastreio-pedido/:rastreioToken" element={<PedidoRastreio />} />
-        
-        {/* Rotas protegidas (dentro do Layout principal) */}
-        <Route path="/" element={<Layout />}>
-          <Route index element={<HomeWrapper />} />
-          <Route path="dashboard" element={<RequirePermissao permissoes={['dashboard_executivo']} element={<Dashboard />} />} />
-          <Route path="portal-cliente" element={<RequirePermissao allowCliente={true} element={<PortalCliente />} />} />
-          <Route path="estoque" element={<RequirePermissao permissoes={['estoque_enderecos']} element={<EstoqueEnderecos />} />} />
-          <Route path="recebimento" element={<RequirePermissao permissoes={['recebimento', 'recebimento_consultar']} element={<Recebimento />} />} />
-          <Route path="compras" element={<RequirePermissao permissoes={['compras']} element={<Compras />} />} />
-          <Route path="governanca-perdas" element={<RequirePermissao permissoes={['compras', 'relatorios_estoque', 'dashboard_executivo', 'financeiro']} element={<GovernancaPerdas />} />} />
-          <Route path="movimentacao" element={<RequirePermissao permissoes={['movimentacao', 'movimentacao_consultar']} element={<Movimentacao />} />} />
-          <Route path="mapa-producao" element={<RequirePermissao permissoes={['mapa_producao', 'producao_criar_op']} element={<MapaProducao />} />} />
-          <Route path="producao" element={<RequirePermissao permissoes={['retorno_producao', 'producao_entrada', 'producao_saida', 'producao_criar_op']} element={<Producao />} />} />
-          <Route path="desmembramento" element={<RequirePermissao permissoes={['desmembramento']} element={<Desmembramento />} />} />
-          <Route path="reimpressao" element={<RequirePermissao permissoes={['reimpressao']} element={<ReimpressaoEtiquetas />} />} />
-          <Route path="taras" element={<RequirePermissao permissoes={['taras']} element={<Taras />} />} />
-          <Route path="pendencias" element={<RequirePermissao permissoes={['pedidos', 'financeiro', 'financeiro_pedidos', 'compras', 'producao_criar_op', 'roteirizacao', 'dashboard_executivo']} element={<CentralPendencias />} />} />
-          <Route path="whatsapp-inbox" element={<RequirePermissao permissoes={['whatsapp_inbox', 'pedidos']} element={<WhatsappInbox />} />} />
-          <Route path="pedidos" element={<RequirePermissao permissoes={['pedidos', 'financeiro_pedidos']} element={<Pedidos />} />} />
-          <Route path="forca-vendas" element={<RequirePermissao permissoes={['pedidos', 'financeiro_pedidos', 'clientes', 'vendedores']} element={<ForcaVendasMobile />} />} />
-          <Route path="fiscal" element={<RequirePermissao permissoes={['fiscal', 'devolucao_fiscal', 'parametros_comerciais']} element={<Fiscal />} />} />
-          <Route path="pdv" element={<RequirePermissao permissoes={['pdv_caixa', 'varejo_acougue']} element={<PdvCaixa />} />} />
-          <Route path="acougue" element={<RequirePermissao permissoes={['varejo_acougue']} element={<AcougueOperacao />} />} />
-          <Route path="gerenciador-acougue" element={<RequirePermissao permissoes={['varejo_acougue', 'pdv_caixa']} element={<GerenciadorAcougue />} />} />
-          <Route path="inventario-loja" element={<RequirePermissao permissoes={['varejo_acougue', 'inventario_gestao', 'inventario_coletor']} element={<InventarioLoja />} />} />
-          <Route path="clientes-varejo" element={<RequirePermissao permissoes={['pdv_caixa', 'varejo_acougue', 'clientes']} element={<ClientesVarejo />} />} />
-          <Route path="tabelas-preco" element={<RequirePermissao permissoes={['varejo_acougue', 'pdv_caixa', 'produtos', 'pedidos', 'parametros_comerciais']} element={<TabelasPreco />} />} />
-          <Route path="emporio" element={<RequirePermissao permissoes={['varejo_acougue', 'pdv_caixa', 'compras']} element={<EmporioEstoque />} />} />
-          <Route path="loja" element={<Navigate to="/gerenciador-acougue" replace />} />
-          <Route path="interunidades" element={<RequirePermissao permissoes={['interunidades', 'fiscal', 'varejo_acougue']} element={<Interunidades />} />} />
-          <Route path="insumos-coleta" element={<RequirePermissao permissoes={['insumos_coleta', 'compras', 'varejo_acougue']} element={<InsumosColeta />} />} />
-          <Route path="financeiro" element={<RequirePermissao permissoes={['financeiro', 'financeiro_pedidos']} element={<Financeiro />} />} />
-          <Route path="dre" element={<RequirePermissao permissoes={['financeiro', 'financeiro_pedidos', 'dashboard_executivo']} element={<DreGerencial />} />} />
-          <Route path="roteirizacao" element={<RequirePermissao permissoes={['roteirizacao', 'roteirizacao_carregamento', 'pedidos', 'saida', 'expedicao', 'transportadoras']} element={<Roteirizacao />} />} />
-          <Route path="saida" element={<RequirePermissao permissoes={['saida', 'expedicao']} element={<Saida />} />} />
-          <Route path="devolucao" element={<RequirePermissao permissoes={['devolucao', 'devolucao_fiscal', 'saida', 'expedicao', 'recebimento', 'pedidos', 'financeiro_pedidos']} element={<Devolucao />} />} />
+      <Suspense fallback={<PageLoader />}>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/motorista" element={<MotoristaHub />} />
+          <Route path="/motorista/:qrToken" element={<MotoristaRastreio />} />
+          <Route path="/rastreio-pedido/:rastreioToken" element={<PedidoRastreio />} />
 
-          <Route path="inventario" element={<RequirePermissao permissoes={['inventario_coletor', 'inventario_divergencias', 'inventario_gestao', 'inventario_carga_inicial']} element={<Inventario />} />} />
-          <Route path="inventario/coletor" element={<RequirePermissao permissoes={['inventario_coletor']} element={<InventarioOperador />} />} />
-          <Route path="inventario/conciliacao/:id" element={<RequirePermissao permissoes={['inventario_gestao', 'inventario_divergencias']} element={<InventarioConciliacao />} />} />
-          <Route path="rastreabilidade" element={<RequirePermissao permissoes={['rastreabilidade']} element={<Rastreabilidade />} />} />
-          <Route path="produtos" element={<RequirePermissao permissoes={['produtos']} element={<Produtos />} />} />
-          <Route path="locais" element={<RequirePermissao permissoes={['locais']} element={<Locais />} />} />
-          <Route path="operadores" element={<RequirePermissao permissoes={['operadores', 'perfis_gerenciar']} element={<Operadores />} />} />
-          <Route path="mapa" element={<RequirePermissao permissoes={['estoque_enderecos']} element={<MapaCapacidade />} />} />
-          <Route path="ean-editor" element={<RequirePermissao permissoes={['ean_etiquetas']} element={<EanEditor />} />} />
-          <Route path="/estoque-enderecos" element={<RequirePermissao permissoes={['estoque_enderecos']} element={<EstoqueEnderecos />} />} />
-          <Route path="/consulta-estoque" element={<RequirePermissao permissoes={['consulta_estoque']} element={<ConsultaEstoque />} />} />
-          <Route path="/consulta-endereco" element={<RequirePermissao permissoes={['consulta_endereco']} element={<ConsultaEndereco />} />} />
-          <Route path="/relatorios" element={<RequirePermissao permissoes={['relatorios_producao', 'relatorios_estoque']} allowCliente={true} element={<Relatorios />} />} />
-          <Route path="estoque-minimo" element={<RequirePermissao permissoes={['relatorios_estoque', 'compras', 'dashboard_executivo']} element={<EstoqueMinimo />} />} />
-          <Route path="clientes" element={<RequirePermissao permissoes={['clientes', 'pedidos', 'financeiro_pedidos']} element={<Clientes />} />} />
-          <Route path="fornecedores" element={<RequirePermissao permissoes={['fornecedores']} element={<Fornecedores />} />} />
-          <Route path="vendedores" element={<RequirePermissao permissoes={['vendedores', 'operadores']} element={<Vendedores />} />} />
-          <Route path="transportadoras" element={<RequirePermissao permissoes={['transportadoras']} element={<TransportadorasRotas />} />} />
-          <Route path="tipos-veiculo" element={<RequirePermissao permissoes={['transportadoras', 'roteirizacao']} element={<TiposVeiculo />} />} />
-          <Route path="filiais" element={<RequirePermissao permissoes={['empresas_filiais']} element={<EmpresasFiliais />} />} />
-          <Route path="parametros-comerciais" element={<RequirePermissao permissoes={['parametros_comerciais']} element={<ParametrosComerciais />} />} />
-          <Route path="golive-manual" element={<RequirePermissao permissoes={['dashboard_executivo', 'operadores', 'empresas_filiais', 'configurar_sistema']} element={<ManualGoLive />} />} />
-        </Route>
+          {/* Rotas protegidas (dentro do Layout principal) */}
+          <Route path="/" element={<Layout />}>
+            <Route index element={<HomeWrapper />} />
+            <Route path="dashboard" element={<RequirePermissao permissoes={['dashboard_executivo']} element={<Dashboard />} />} />
+            <Route path="portal-cliente" element={<RequirePermissao allowCliente={true} element={<PortalCliente />} />} />
+            <Route path="estoque" element={<RequirePermissao permissoes={['estoque_enderecos']} element={<EstoqueEnderecos />} />} />
+            <Route path="estoque-enderecos" element={<Navigate to="/estoque" replace />} />
+            <Route path="recebimento" element={<RequirePermissao permissoes={['recebimento', 'recebimento_consultar']} element={<Recebimento />} />} />
+            <Route path="compras" element={<RequirePermissao permissoes={['compras']} element={<Compras />} />} />
+            <Route path="governanca-perdas" element={<RequirePermissao permissoes={['compras', 'relatorios_estoque', 'dashboard_executivo', 'financeiro']} element={<GovernancaPerdas />} />} />
+            <Route path="movimentacao" element={<RequirePermissao permissoes={['movimentacao', 'movimentacao_consultar']} element={<Movimentacao />} />} />
+            <Route path="mapa-producao" element={<RequirePermissao permissoes={['mapa_producao', 'producao_criar_op']} element={<MapaProducao />} />} />
+            <Route path="producao" element={<RequirePermissao permissoes={['retorno_producao', 'producao_entrada', 'producao_saida', 'producao_criar_op']} element={<Producao />} />} />
+            <Route path="desmembramento" element={<RequirePermissao permissoes={['desmembramento']} element={<Desmembramento />} />} />
+            <Route path="reimpressao" element={<RequirePermissao permissoes={['reimpressao']} element={<ReimpressaoEtiquetas />} />} />
+            <Route path="taras" element={<RequirePermissao permissoes={['taras']} element={<Taras />} />} />
+            <Route path="pendencias" element={<RequirePermissao permissoes={['pedidos', 'financeiro', 'financeiro_pedidos', 'compras', 'producao_criar_op', 'roteirizacao', 'dashboard_executivo']} element={<CentralPendencias />} />} />
+            <Route path="whatsapp-inbox" element={<RequirePermissao masterOnly={true} element={<WhatsappInbox />} />} />
+            <Route path="pedidos" element={<RequirePermissao permissoes={['pedidos', 'financeiro_pedidos']} element={<Pedidos />} />} />
+            <Route path="forca-vendas" element={<RequirePermissao permissoes={['pedidos', 'financeiro_pedidos', 'clientes', 'vendedores']} element={<ForcaVendasMobile />} />} />
+            <Route path="fiscal" element={<RequirePermissao permissoes={['fiscal', 'devolucao_fiscal', 'parametros_comerciais']} element={<Fiscal />} />} />
+            <Route path="pdv" element={<RequirePermissao permissoes={['pdv_caixa', 'varejo_acougue']} element={<PdvCaixa />} />} />
+            <Route path="acougue" element={<RequirePermissao permissoes={['varejo_acougue']} element={<AcougueOperacao />} />} />
+            <Route path="gerenciador-acougue" element={<RequirePermissao permissoes={['varejo_acougue', 'pdv_caixa']} element={<GerenciadorAcougue />} />} />
+            <Route path="inventario-loja" element={<RequirePermissao permissoes={['varejo_acougue', 'inventario_gestao', 'inventario_coletor']} element={<InventarioLoja />} />} />
+            <Route path="clientes-varejo" element={<RequirePermissao permissoes={['pdv_caixa', 'varejo_acougue', 'clientes']} element={<ClientesVarejo />} />} />
+            <Route path="tabelas-preco" element={<RequirePermissao permissoes={['varejo_acougue', 'pdv_caixa', 'produtos', 'pedidos', 'parametros_comerciais']} element={<TabelasPreco />} />} />
+            <Route path="emporio" element={<RequirePermissao permissoes={['varejo_acougue', 'pdv_caixa', 'compras']} element={<EmporioEstoque />} />} />
+            <Route path="loja" element={<Navigate to="/gerenciador-acougue" replace />} />
+            <Route path="interunidades" element={<RequirePermissao permissoes={['interunidades', 'fiscal', 'varejo_acougue']} element={<Interunidades />} />} />
+            <Route path="insumos-coleta" element={<RequirePermissao permissoes={['insumos_coleta', 'compras', 'varejo_acougue']} element={<InsumosColeta />} />} />
+            <Route path="financeiro" element={<RequirePermissao permissoes={['financeiro', 'financeiro_pedidos']} element={<Financeiro />} />} />
+            <Route path="dre" element={<RequirePermissao permissoes={['financeiro', 'financeiro_pedidos', 'dashboard_executivo']} element={<DreGerencial />} />} />
+            <Route path="roteirizacao" element={<RequirePermissao permissoes={['roteirizacao', 'roteirizacao_carregamento', 'pedidos', 'saida', 'expedicao', 'transportadoras']} element={<Roteirizacao />} />} />
+            <Route path="saida" element={<RequirePermissao permissoes={['saida', 'expedicao']} element={<Saida />} />} />
+            <Route path="devolucao" element={<RequirePermissao permissoes={['devolucao', 'devolucao_fiscal', 'saida', 'expedicao', 'recebimento', 'pedidos', 'financeiro_pedidos']} element={<Devolucao />} />} />
+            <Route path="inventario" element={<RequirePermissao permissoes={['inventario_coletor', 'inventario_divergencias', 'inventario_gestao', 'inventario_carga_inicial']} element={<Inventario />} />} />
+            <Route path="inventario/coletor" element={<RequirePermissao permissoes={['inventario_coletor']} element={<InventarioOperador />} />} />
+            <Route path="inventario/conciliacao/:id" element={<RequirePermissao permissoes={['inventario_gestao', 'inventario_divergencias']} element={<InventarioConciliacao />} />} />
+            <Route path="rastreabilidade" element={<RequirePermissao permissoes={['rastreabilidade']} element={<Rastreabilidade />} />} />
+            <Route path="produtos" element={<RequirePermissao permissoes={['produtos']} element={<Produtos />} />} />
+            <Route path="locais" element={<RequirePermissao permissoes={['locais']} element={<Locais />} />} />
+            <Route path="operadores" element={<RequirePermissao permissoes={['operadores', 'perfis_gerenciar']} element={<Operadores />} />} />
+            <Route path="mapa" element={<RequirePermissao permissoes={['estoque_enderecos']} element={<MapaCapacidade />} />} />
+            <Route path="ean-editor" element={<Navigate to="/" replace />} />
+            <Route path="consulta-estoque" element={<RequirePermissao permissoes={['consulta_estoque', 'consulta_endereco']} element={<ConsultaEstoque />} />} />
+            <Route path="consulta-endereco" element={<Navigate to="/consulta-estoque?aba=endereco" replace />} />
+            <Route path="relatorios" element={<RequirePermissao permissoes={['relatorios_producao', 'relatorios_estoque']} allowCliente={true} element={<Relatorios />} />} />
+            <Route path="estoque-minimo" element={<RequirePermissao permissoes={['relatorios_estoque', 'compras', 'dashboard_executivo']} element={<EstoqueMinimo />} />} />
+            <Route path="clientes" element={<RequirePermissao permissoes={['clientes', 'pedidos', 'financeiro_pedidos']} element={<Clientes />} />} />
+            <Route path="fornecedores" element={<RequirePermissao permissoes={['fornecedores']} element={<Fornecedores />} />} />
+            <Route path="vendedores" element={<RequirePermissao permissoes={['vendedores', 'operadores']} element={<Vendedores />} />} />
+            <Route path="transportadoras" element={<RequirePermissao permissoes={['transportadoras', 'roteirizacao']} element={<TransportadorasRotas />} />} />
+            <Route path="tipos-veiculo" element={<Navigate to="/transportadoras?aba=veiculos" replace />} />
+            <Route path="filiais" element={<RequirePermissao permissoes={['empresas_filiais']} element={<EmpresasFiliais />} />} />
+            <Route path="parametros-comerciais" element={<RequirePermissao permissoes={['parametros_comerciais']} element={<ParametrosComerciais />} />} />
+            <Route path="golive-manual" element={<RequirePermissao permissoes={['dashboard_executivo', 'operadores', 'empresas_filiais', 'configurar_sistema']} element={<ManualGoLive />} />} />
+          </Route>
 
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
       <GlobalConfirmDialog />
     </Router>
   )

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import {
   ArrowLeft,
   Calendar,
@@ -58,6 +59,7 @@ const STATUS_MAPA_BADGE = {
 
 export function MapaProducao() {
   const { operador, toastSuccess, toastError, toastWarning } = useAppStore()
+  const { submitting: salvandoForm, run: executarEnvio } = useSubmitLock()
   const podeEscrever = temPermissao(operador, 'mapa_producao') || temPermissao(operador, 'producao_criar_op')
   const apiAtiva = isApiEnabled()
 
@@ -1128,7 +1130,7 @@ export function MapaProducao() {
           </div>
 
           {podeEscrever && (
-            <form onSubmit={handleSalvarVinculoManual} className="card mb-16">
+            <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleSalvarVinculoManual(e)) }} className="card mb-16">
               <div className="text-xs font-bold uppercase text-muted mb-8">Novo Vínculo Manual na Árvore</div>
               <div className="flex gap-8 flex-wrap items-end">
                 <div className="form-group" style={{ flex: 1, minWidth: 230, marginBottom: 0 }}>
@@ -1155,8 +1157,8 @@ export function MapaProducao() {
                   <label className="form-label">% Rendimento</label>
                   <input type="number" step="0.01" className="form-input" value={novoRendPct} onChange={(e) => setNovoRendPct(e.target.value)} />
                 </div>
-                <button type="submit" className="btn btn--primary">
-                  <Plus size={15} /> Vincular
+                <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
+                  <Plus size={15} /> {salvandoForm ? 'Salvando...' : 'Vincular'}
                 </button>
               </div>
             </form>
@@ -1256,7 +1258,7 @@ export function MapaProducao() {
                 <X size={18} />
               </button>
             </div>
-            <form onSubmit={handleCriarMapaModal} style={{ padding: 20 }} className="flex flex-col gap-14">
+            <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleCriarMapaModal(e)) }} style={{ padding: 20 }} className="flex flex-col gap-14">
               <div>
                 <label className="form-label">TIPO DE MAPA</label>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
@@ -1328,8 +1330,8 @@ export function MapaProducao() {
                 <button type="button" className="btn btn--ghost" onClick={() => setModalNovoOpen(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  Criar Mapa
+                <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
+                  {salvandoForm ? 'Criando...' : 'Criar Mapa'}
                 </button>
               </div>
             </form>
@@ -1545,7 +1547,7 @@ export function MapaProducao() {
               </div>
 
               {mostrarFormSemanal && (
-                <form onSubmit={handleSalvarItemSemanal} className="card" style={{ background: 'var(--bg-2)', padding: 12 }}>
+                <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleSalvarItemSemanal(e)) }} className="card" style={{ background: 'var(--bg-2)', padding: 12 }}>
                   <div className="form-grid form-grid--3" style={{ gap: 8 }}>
                     <div>
                       <label className="form-label">Corte *</label>
@@ -1589,8 +1591,8 @@ export function MapaProducao() {
                       />
                     </div>
                     <div className="flex items-end">
-                      <button type="submit" className="btn btn--success w-full">
-                        <Plus size={14} /> Salvar na Programação
+                      <button type="submit" className="btn btn--success w-full" disabled={salvandoForm}>
+                        <Plus size={14} /> {salvandoForm ? 'Salvando...' : 'Salvar na Programação'}
                       </button>
                     </div>
                   </div>
@@ -1668,7 +1670,7 @@ export function MapaProducao() {
               </button>
             </div>
             <div style={{ overflowY: 'auto', padding: 18 }} className="flex flex-col gap-12">
-              <form onSubmit={handleSalvarSpec} className="card" style={{ background: 'var(--bg-2)', padding: 14 }}>
+              <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleSalvarSpec(e)) }} className="card" style={{ background: 'var(--bg-2)', padding: 14 }}>
                 <div className="form-grid form-grid--3" style={{ gap: 10 }}>
                   <div>
                     <label className="form-label">Produto / Corte *</label>
@@ -1716,8 +1718,8 @@ export function MapaProducao() {
                     />
                   </div>
                   <div className="flex items-end">
-                    <button type="submit" className="btn btn--primary w-full">
-                      <Check size={14} /> Salvar Especificação Automática
+                    <button type="submit" className="btn btn--primary w-full" disabled={salvandoForm}>
+                      <Check size={14} /> {salvandoForm ? 'Salvando...' : 'Salvar Especificação Automática'}
                     </button>
                   </div>
                 </div>
@@ -1803,7 +1805,7 @@ export function MapaProducao() {
                 <X size={18} />
               </button>
             </div>
-            <form onSubmit={handleSalvarLinhaManual} style={{ padding: 20 }} className="flex flex-col gap-12">
+            <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleSalvarLinhaManual(e)) }} style={{ padding: 20 }} className="flex flex-col gap-12">
               <div className="form-grid form-grid--2">
                 <div>
                   <label className="form-label">Produto / Corte *</label>
@@ -1874,8 +1876,8 @@ export function MapaProducao() {
                 <button type="button" className="btn btn--ghost" onClick={() => setModalLinhaOpen(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  <Plus size={15} /> Incluir no Mapa
+                <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
+                  <Plus size={15} /> {salvandoForm ? 'Incluindo...' : 'Incluir no Mapa'}
                 </button>
               </div>
             </form>

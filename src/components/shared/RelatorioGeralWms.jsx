@@ -580,7 +580,7 @@ export function RelatorioGeralWms({ somenteCliente = false }) {
     const map = new Map();
     entradasFiltradas.forEach(it => {
       const k = `${it.produto_codigo}__${it.produto_descricao}`;
-      const orig = it.origem_operacao === 'PRODUCAO' || it.endereco === 'PRODUÇÃO PAVAN'
+      const orig = it.origem_operacao === 'PRODUCAO' || String(it.endereco || '').toUpperCase().includes('PRODU')
         ? 'Retorno de Produção'
         : 'Recebimento / Carga';
       if (!map.has(k)) {

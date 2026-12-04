@@ -13,7 +13,7 @@ export function RomaneioEmbarquePrint({ romaneio, onClose, autoPrint = true }) {
   const temPedido = Boolean(romaneio.pedido_id)
 
   const tituloPrincipal = romaneio.pedido_titulo || romaneio.cliente || 'Romaneio de Embarque'
-  const clienteExibido = romaneio.pedido_cliente || romaneio.cliente || 'PAVAN'
+  const clienteExibido = romaneio.pedido_cliente || romaneio.cliente || 'Cliente não informado'
 
   let statusDocumento = 'Separação Finalizada (Pré-Embarque)'
   if (romaneio.status === 'EXPEDIDO') {

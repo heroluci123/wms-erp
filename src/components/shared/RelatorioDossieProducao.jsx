@@ -287,16 +287,6 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
             </p>
           </div>
           <div className="flex gap-8">
-            <a 
-              href="/etiquetas_producao_pavan.html" 
-              target="_blank" 
-              rel="noreferrer"
-              className="btn btn--secondary btn--sm"
-              style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }}
-              title="Abrir página de impressão das etiquetas térmicas da produção"
-            >
-              🏷️ Etiquetas Térmicas (PAVAN)
-            </a>
             <button className="btn btn--secondary btn--sm" onClick={exportarExcel} disabled={exportando || dossies.length === 0} title="Exportar relatório completo para Excel (.xlsx)">
               <Download size={15} /> {exportando ? 'Gerando Excel...' : 'Exportar Excel (.xlsx)'}
             </button>
@@ -389,7 +379,7 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
                 <Search size={14} className="absolute left-10 top-10 text-muted" />
                 <input 
                   type="text" 
-                  placeholder="Ex: OP-0001, PAVAN, Blend, ou bipe o EAN..." 
+                  placeholder="Ex: OP-0001, Desossa, Corte, ou bipe o EAN..." 
                   className="form-input form-input--sm pl-32 w-full"
                   value={busca}
                   onChange={e => setBusca(e.target.value)}
@@ -823,7 +813,7 @@ export function RelatorioDossieProducao({ titulo = "Dossiê de Transformação &
 
               {/* DADOS CADASTRAIS DA PRODUÇÃO */}
               <div className="print-op-meta-grid">
-                <div><span>Cliente / Destino:</span> <strong>{op.cliente || 'PAVAN'}</strong></div>
+                <div><span>Cliente / Destino:</span> <strong>{op.cliente || 'INTERNO'}</strong></div>
                 <div><span>Local / Endereço:</span> <strong>{op.endereco || 'PRODUÇÃO'}</strong></div>
                 <div><span>Data Abertura/Prod.:</span> <strong>{fmtDate(op.data_producao)}</strong></div>
                 {!modoCliente && (

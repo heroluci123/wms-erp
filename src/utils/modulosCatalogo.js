@@ -1,4 +1,4 @@
-import { isAdministradorOuSuperior, isCliente, temPermissao, temAlgumaPermissao } from './permissoes.js'
+import { isAdministradorOuSuperior, isCliente, isMaster, temPermissao, temAlgumaPermissao } from './permissoes.js'
 
 /**
  * Catálogo unificado de módulos do WMSphere para o Menu Lateral e para a Busca
@@ -148,6 +148,15 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       icon: 'Package',
       visible: true,
       keywords: ['inicio', 'home', 'dashboard', 'painel', 'resumo', 'indicadores', 'kpi', 'visao geral', 'graficos'],
+    },
+    {
+      id: 'portal-cliente-master',
+      to: '/portal-cliente',
+      label: 'Portal do Cliente',
+      section: secaoInicio,
+      icon: 'ShieldCheck',
+      visible: isMaster(operador),
+      keywords: ['portal', 'cliente', 'visao', 'consolidada', 'externo', 'relatorio cliente'],
     },
     {
       id: 'pendencias',
@@ -310,7 +319,7 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       label: 'Entrada WhatsApp',
       section: 'Faturamento',
       icon: 'MessageSquare',
-      visible: temAlgumaPermissao(operador, ['whatsapp_inbox', 'pedidos']),
+      visible: isMaster(operador),
       keywords: ['whatsapp', 'zap', 'mensagem', 'pedido', 'venda', 'inbox', 'entrada', 'atendimento', 'faturamento'],
     },
     {
@@ -496,11 +505,11 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
     {
       id: 'consulta-estoque',
       to: '/consulta-estoque',
-      label: 'Consulta de Estoque',
+      label: 'Consulta Estoque & Endereço',
       section: 'Controle',
       icon: 'Search',
-      visible: temPermissao(operador, 'consulta_estoque'),
-      keywords: ['consulta', 'estoque', 'saldo', 'pesquisar produto', 'buscar caixa', 'disponivel', 'kg'],
+      visible: temAlgumaPermissao(operador, ['consulta_estoque', 'consulta_endereco']),
+      keywords: ['consulta', 'estoque', 'endereco', 'local', 'camara', 'rua', 'prateleira', 'bipar endereco', 'raio-x', 'saldo', 'pesquisar produto', 'buscar caixa', 'disponivel', 'kg'],
     },
     {
       id: 'rastreabilidade',
@@ -519,24 +528,6 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
       icon: 'Box',
       visible: temPermissao(operador, 'produtos'),
       keywords: ['produto', 'produtos', 'catalogo', 'sku', 'cadastro produto', 'especificacao', 'rotulo', 'dipoa', 'ncm', 'tara', 'validade', 'custo', 'preco medio', 'emporio', 'bebida', 'coca', 'carvao', 'carne', 'bom', 'fardo'],
-    },
-    {
-      id: 'ean-editor',
-      to: '/ean-editor',
-      label: 'Editor de EAN',
-      section: 'Controle',
-      icon: 'Barcode',
-      visible: temPermissao(operador, 'ean_etiquetas'),
-      keywords: ['ean', 'editor', 'codigo de barras', 'regra', 'etiqueta', 'gtin', 'de para', 'fornecedor', 'leitura'],
-    },
-    {
-      id: 'consulta-endereco',
-      to: '/consulta-endereco',
-      label: 'Consulta de Endereço',
-      section: 'Controle',
-      icon: 'ScanLine',
-      visible: temPermissao(operador, 'consulta_endereco'),
-      keywords: ['consulta', 'endereco', 'local', 'camara', 'rua', 'prateleira', 'bipar endereco', 'estoque'],
     },
 
     // ── COMERCIAL & ESTRUTURA ─────────────────────────────────────────────────
@@ -581,20 +572,11 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
     {
       id: 'transportadoras',
       to: '/transportadoras',
-      label: 'Rotas & Transp.',
+      label: 'Rotas, Transp. & Veículos',
       section: 'Comercial & Estrutura',
       icon: 'Route',
-      visible: temPermissao(operador, 'transportadoras'),
-      keywords: ['transportadora', 'rota', 'rotas', 'frete', 'logistica', 'entrega', 'motorista'],
-    },
-    {
-      id: 'tipos-veiculo',
-      to: '/tipos-veiculo',
-      label: 'Tipos de Veículo',
-      section: 'Comercial & Estrutura',
-      icon: 'Truck',
       visible: temAlgumaPermissao(operador, ['transportadoras', 'roteirizacao']),
-      keywords: ['veiculo', 'caminhao', 'frota', 'bau', 'refrigerado', 'capacidade', 'peso', 'entrega', 'logistica'],
+      keywords: ['transportadora', 'rota', 'rotas', 'frete', 'logistica', 'entrega', 'motorista', 'veiculo', 'tipo veiculo', 'caminhao', 'frota', 'bau', 'refrigerado', 'capacidade', 'peso'],
     },
     {
       id: 'filiais',
@@ -646,16 +628,15 @@ export function obterModulosVisiveis(operador, isFilialVarejo) {
     {
       id: 'golive-manual',
       to: '/golive-manual',
-      label: 'Manual & Go-Live',
+      label: 'Diagnóstico & Ajuda',
       section: 'Cadastros',
       icon: 'BookOpen',
       visible:
         isAdministradorOuSuperior(operador) ||
         temAlgumaPermissao(operador, ['dashboard_executivo', 'operadores', 'empresas_filiais', 'configurar_sistema']),
       keywords: [
-        'manual', 'golive', 'go-live', 'implantacao', 'deploy', 'producao', 'vercel', 'render', 'railway',
-        'postgresql', 'neon', 'supabase', 'iphone', 'pwa', 'passo a passo', 'treinamento', 'ajuda',
-        'checklist', 'diagnostico', 'impressora', 'suporte', 'guia', 'playbook',
+        'manual', 'diagnostico', 'ajuda', 'saude', 'status', 'iphone', 'android', 'pwa',
+        'passo a passo', 'treinamento', 'checklist', 'impressora', 'suporte', 'guia', 'playbook',
       ],
     },
   ]

@@ -3232,7 +3232,7 @@ export function registerPedidosRoutes(app: FastifyInstance, conn: DbConnection):
         const endsAfetados = new Set<string>(['SAIDA', 'EXPEDICAO'])
 
         for (const it of itens) {
-          const orig = it.endereco || 'DOCA'
+          const orig = it.endereco || 'REC'
           endsAfetados.add(orig)
           if (it.caixaId) {
             await registrarHistoricoCaixa(tx, {

@@ -12,8 +12,8 @@ const RAW_ENV_API = (() => {
     if (fromEnv) return fromEnv
     if (typeof window !== 'undefined') {
       const h = (window.location.hostname || '').toLowerCase()
-      const isElectron = typeof window.wmsAPI?.db !== 'undefined'
-      if (!isElectron && (h.endsWith('.vercel.app') || h.endsWith('.netlify.app'))) {
+      const isDesktopPackaged = window.location.protocol === 'file:' || Boolean(window.wmsAPI?.isDesktop)
+      if (isDesktopPackaged || h.endsWith('.vercel.app') || h.endsWith('.netlify.app')) {
         return PROD_DEFAULT_API
       }
     }

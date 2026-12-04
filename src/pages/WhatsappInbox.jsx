@@ -15,14 +15,12 @@ import { isApiEnabled } from '../lib/apiClient'
 import { whatsappQueries } from '../queries/whatsapp'
 import { ApiModeRequiredBanner } from '../components/shared/ApiModeRequiredBanner'
 
-const EXEMPLO_WHATS = `Galê Osteria — Campinas
+const EXEMPLO_WHATS = `Cliente Exemplo — Cidade/UF
 Vendedor: a confirmar
 
 ITENS
-1. Baby Beef — 2 kg × R$ 126,90 = R$ 253,80
-↳ 250 g, 4x1
-2. Ossobuco — 5 kg × R$ 49,90 = R$ 249,50
-↳ T7 — ⚠️ PORÇÕES UNIFORMES (reclamação anterior)
+1. Contra Filé — 25 kg × R$ 49,90 = R$ 1.247,50
+2. Ossobuco — 10 kg × R$ 28,90 = R$ 289,00
 
 PAGAMENTO: 14/21 dias`
 

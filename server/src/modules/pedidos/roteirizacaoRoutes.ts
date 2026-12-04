@@ -1522,7 +1522,7 @@ export function registerRoteirizacaoRoutes(app: FastifyInstance, conn: DbConnect
           const endsAfetados = new Set<string>(['SAIDA', 'EXPEDICAO'])
           const porProd = new Map<string, { origem: string; lote: string; cxs: number; kg: number }>()
           for (const it of itens) {
-            const orig = it.endereco || 'DOCA'
+            const orig = it.endereco || 'REC'
             endsAfetados.add(orig)
             if (it.caixaId) {
               await registrarHistoricoCaixa(tx, {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSubmitLock } from '../hooks/useSubmitLock'
 import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -101,6 +102,7 @@ const CAT_ANTIFRAUDE_LABEL = {
 export function GovernancaPerdas() {
   const navigate = useNavigate()
   const { toastSuccess, toastError, toastWarning, confirmar } = useAppStore()
+  const { submitting: salvandoForm, run: executarEnvio } = useSubmitLock()
   const apiAtiva = isApiEnabled()
 
   const [aba, setAba] = useState('COTACOES') // COTACOES | SCORE | FEFO | ANTIFRAUDE
@@ -1365,7 +1367,7 @@ export function GovernancaPerdas() {
                 <X size={16} />
               </button>
             </div>
-            <form onSubmit={handleSalvarProposta} className="flex flex-col gap-12">
+            <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleSalvarProposta(e)) }} className="flex flex-col gap-12">
               <div>
                 <label className="form-label">Fornecedor / Frigorífico *</label>
                 <FornecedorSearchSelect
@@ -1424,8 +1426,8 @@ export function GovernancaPerdas() {
                 <button type="button" className="btn btn--secondary" onClick={() => setModalProposta(null)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--primary">
-                  Salvar Proposta
+                <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
+                  {salvandoForm ? 'Salvando...' : 'Salvar Proposta'}
                 </button>
               </div>
             </form>
@@ -1449,7 +1451,7 @@ export function GovernancaPerdas() {
             <p className="text-xs text-muted mb-12">
               Cria uma tabela <strong>PROMOCIONAL</strong> imediata para <strong>{prodsPromoSel.length} produto(s)</strong> selecionados, pronta para uso no PDV, Açougue e Força de Vendas.
             </p>
-            <form onSubmit={handleCriarPromocaoFefo} className="flex flex-col gap-12">
+            <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleCriarPromocaoFefo(e)) }} className="flex flex-col gap-12">
               <div>
                 <label className="form-label">Nome da Campanha</label>
                 <input
@@ -1487,8 +1489,8 @@ export function GovernancaPerdas() {
                 <button type="button" className="btn btn--secondary" onClick={() => setModalPromoOpen(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--warning">
-                  <Tag size={14} /> Criar Promoção Agora
+                <button type="submit" className="btn btn--warning" disabled={salvandoForm}>
+                  <Tag size={14} /> {salvandoForm ? 'Criando...' : 'Criar Promoção Agora'}
                 </button>
               </div>
             </form>
@@ -1511,7 +1513,7 @@ export function GovernancaPerdas() {
                 <X size={16} />
               </button>
             </div>
-            <form onSubmit={handleConfirmarBaixaPerda} className="flex flex-col gap-12">
+            <form onSubmit={(e) => { e.preventDefault(); executarEnvio(() => handleConfirmarBaixaPerda(e)) }} className="flex flex-col gap-12">
               {modalPerda === 'MANUAL' ? (
                 <>
                   <div>
@@ -1574,8 +1576,8 @@ export function GovernancaPerdas() {
                 <button type="button" className="btn btn--secondary" onClick={() => setModalPerda(null)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn--danger">
-                  <Trash2 size={14} /> Confirmar Baixa de Perda
+                <button type="submit" className="btn btn--danger" disabled={salvandoForm}>
+                  <Trash2 size={14} /> {salvandoForm ? 'Registrando...' : 'Confirmar Baixa de Perda'}
                 </button>
               </div>
             </form>

@@ -12,8 +12,6 @@ import { useAppStore } from '../store/appStore'
 import { isCliente, temPermissao } from '../utils/permissoes'
 
 const fmtKg = (v) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' kg'
-const fmtNum = (v) => Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const fmtDate = (d) => d ? d.toString().slice(0, 16).replace('T', ' ') : '-'
 
 const PRESETS = [
   { label: 'Hoje',     getRange: () => { const d = new Date().toISOString().slice(0,10); return [d, d] } },
@@ -22,26 +20,6 @@ const PRESETS = [
   { label: 'Este mês', getRange: () => [startOfMonth(new Date()).toISOString().slice(0,10), endOfMonth(new Date()).toISOString().slice(0,10)] },
   { label: 'Este ano', getRange: () => [startOfYear(new Date()).toISOString().slice(0,10), new Date().toISOString().slice(0,10)] },
 ]
-
-// ─── Status Badge OP ─────────────────────────────────────────────────────────
-const StatusBadgeOP = ({ status }) => {
-  const cfg = {
-    CONCLUIDA: { bg: 'rgba(16,185,129,0.15)',  color: '#10b981', icon: <CheckCircle2 size={12} />, label: 'Concluída' },
-    ABERTA:    { bg: 'rgba(251,191,36,0.15)',   color: '#fbbf24', icon: <Clock size={12} />,        label: 'Aberta' },
-    CANCELADA: { bg: 'rgba(239,68,68,0.15)',    color: '#ef4444', icon: <XCircle size={12} />,      label: 'Cancelada' },
-  }[status] || { bg: 'var(--bg-2)', color: 'var(--text-muted)', icon: null, label: status }
-
-  return (
-    <span style={{
-      display: 'inline-flex', alignItems: 'center', gap: 4,
-      background: cfg.bg, color: cfg.color,
-      border: `1px solid ${cfg.color}40`,
-      borderRadius: 99, padding: '2px 10px', fontSize: 11, fontWeight: 700
-    }}>
-      {cfg.icon} {cfg.label}
-    </span>
-  )
-}
 
 // ─── Árvore Node ─────────────────────────────────────────────────────────────
 const ArvoreNode = ({ node, level = 0, searchTerm = '' }) => {
@@ -78,67 +56,6 @@ const ArvoreNode = ({ node, level = 0, searchTerm = '' }) => {
   )
 }
 
-// ─── Linha expandível da OP ──────────────────────────────────────────────────
-const OPRow = ({ op }) => {
-  const [expanded, setExpanded] = useState(false)
-  const rendimento = op.peso_enviado > 0 ? ((op.peso_retornado / op.peso_enviado) * 100).toFixed(1) : '0.0'
-  const rendColor = Number(rendimento) >= 80 ? '#10b981' : Number(rendimento) >= 60 ? '#fbbf24' : '#ef4444'
-
-  return (
-    <>
-      <tr className="cursor-pointer hover:bg-bg-2 transition-colors" onClick={() => setExpanded(!expanded)}>
-        <td className="td-mono text-muted">
-          {expanded ? <ChevronDown size={14} style={{ display: 'inline', marginRight: 4 }} /> : <ChevronRight size={14} style={{ display: 'inline', marginRight: 4 }} />}
-          #{op.id}
-        </td>
-        <td className="font-bold text-sm">{op.materia_prima}</td>
-        <td><span className="text-xs text-muted font-mono">{op.lote || '-'}</span></td>
-        <td><StatusBadgeOP status={op.status} /></td>
-        <td style={{ textAlign: 'right' }} className="font-mono text-sm">{fmtNum(op.peso_enviado)}</td>
-        <td style={{ textAlign: 'right' }} className="font-mono text-sm text-success">{fmtNum(op.peso_retornado)}</td>
-        <td style={{ textAlign: 'right' }} className="font-mono text-sm text-danger">{fmtNum(op.perda)}</td>
-        <td style={{ textAlign: 'right' }}><span style={{ color: rendColor, fontWeight: 700, fontSize: 13 }}>{rendimento}%</span></td>
-        <td style={{ textAlign: 'right' }} className="font-mono text-sm">
-          {op.qtd_caixas_geradas > 0
-            ? <span className="text-primary font-bold">{op.qtd_caixas_geradas} cx</span>
-            : <span className="text-muted">0 cx</span>}
-        </td>
-        <td style={{ textAlign: 'right' }} className="font-mono text-sm text-primary">{fmtNum(op.kg_gerados)}</td>
-        <td className="text-muted text-xs">{fmtDate(op.data_inicio)}</td>
-        <td className="text-muted text-xs">{fmtDate(op.data_fim)}</td>
-        <td className="text-muted text-xs">{op.operador_nome || '-'}</td>
-      </tr>
-      {expanded && (
-        <tr>
-          <td colSpan={13} style={{ padding: 0, background: 'var(--bg-1)' }}>
-            <div style={{ padding: '12px 24px 16px', borderBottom: '1px solid var(--border)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                <Box size={14} style={{ color: 'var(--primary)' }} />
-                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-                  Detalhe OP #{op.id} — Lote: {op.lote || 'N/A'}
-                </span>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
-                {[
-                  { label: 'Peso Enviado',   val: fmtNum(op.peso_enviado) + ' kg',   color: 'var(--text)',    bg: 'var(--bg-2)',                    border: 'var(--border)' },
-                  { label: 'Retornado',       val: fmtNum(op.peso_retornado) + ' kg', color: '#10b981',        bg: 'rgba(16,185,129,0.08)',           border: 'rgba(16,185,129,0.2)' },
-                  { label: 'Perda',           val: fmtNum(op.perda) + ' kg',          color: '#ef4444',        bg: 'rgba(239,68,68,0.08)',            border: 'rgba(239,68,68,0.2)' },
-                  { label: 'Rendimento',      val: rendimento + '%',                   color: rendColor,        bg: 'rgba(99,102,241,0.08)',           border: 'rgba(99,102,241,0.2)' },
-                ].map((k, i) => (
-                  <div key={i} style={{ background: k.bg, borderRadius: 8, padding: '10px 14px', border: `1px solid ${k.border}` }}>
-                    <div style={{ fontSize: 10, color: k.color, fontWeight: 700, textTransform: 'uppercase', opacity: 0.7 }}>{k.label}</div>
-                    <div style={{ fontSize: 18, fontWeight: 700, color: k.color, marginTop: 2 }}>{k.val}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </td>
-        </tr>
-      )}
-    </>
-  )
-}
-
 // ─── Componente Principal ────────────────────────────────────────────────────
 export function Relatorios() {
   const { operador } = useAppStore()
@@ -164,35 +81,51 @@ export function Relatorios() {
 
   const [balanco,       setBalanco      ] = useState([])
   const [arvoreData,    setArvoreData   ] = useState({ produtos: [], arvore: [] })
-  const [ordensProducao, setOrdensProducao] = useState([])
 
   const [filtroProduto,    setFiltroProduto   ] = useState('')
   const [filtroArvore,     setFiltroArvore    ] = useState('')
-  const [filtroOP,         setFiltroOP        ] = useState('')
-  const [filtroStatusOP,   setFiltroStatusOP  ] = useState('TODOS')
   const [agruparMateriaPrima, setAgruparMateriaPrima] = useState(false)
   const [loading, setLoading] = useState(false)
   const [modalPrintClassico, setModalPrintClassico] = useState(null) // 'BALANCO' | 'ARVORE' | null
 
-  // ── recebe datas como parâmetro → sem stale closure ──────────────────────
-  const carregarRelatorios = async (inicio, fim) => {
-    if (cliente || (!podeRelEstoque && !podeRelProducao)) return
+  // Carrega Balanço e Árvore sob demanda apenas quando a respectiva aba estiver ativa
+  useEffect(() => {
+    if (cliente || activeTab !== 'balanco' || !podeRelEstoque) return
+    let cancelado = false
     setLoading(true)
-    try {
-      const [bal, arv, ops] = await Promise.all([
-        podeRelEstoque ? relatoriosQueries.getBalanco(inicio, fim) : Promise.resolve([]),
-        podeRelProducao ? relatoriosQueries.getArvoreProducao() : Promise.resolve({ produtos: [], arvore: [] }),
-        podeRelProducao ? relatoriosQueries.getOrdensProducao(inicio, fim) : Promise.resolve([]),
-      ])
-      setBalanco(bal)
-      setArvoreData(arv)
-      setOrdensProducao(ops)
-    } catch (err) {
-      console.error(err)
-    } finally {
-      setLoading(false)
-    }
-  }
+    Promise.all([
+      relatoriosQueries.getBalanco(periodoAtivo.inicio, periodoAtivo.fim),
+      podeRelProducao && arvoreData.produtos.length === 0
+        ? relatoriosQueries.getArvoreProducao()
+        : Promise.resolve(null),
+    ])
+      .then(([bal, arv]) => {
+        if (cancelado) return
+        setBalanco(bal || [])
+        if (arv) setArvoreData(arv)
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (!cancelado) setLoading(false)
+      })
+    return () => { cancelado = true }
+  }, [activeTab, periodoAtivo, cliente, podeRelEstoque, podeRelProducao])
+
+  useEffect(() => {
+    if (cliente || activeTab !== 'arvore' || !podeRelProducao) return
+    let cancelado = false
+    setLoading(true)
+    relatoriosQueries
+      .getArvoreProducao()
+      .then((arv) => {
+        if (!cancelado && arv) setArvoreData(arv)
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (!cancelado) setLoading(false)
+      })
+    return () => { cancelado = true }
+  }, [activeTab, cliente, podeRelProducao])
 
   useEffect(() => {
     if (cliente && (activeTab === 'balanco' || activeTab === 'arvore')) {
@@ -201,11 +134,6 @@ export function Relatorios() {
       setActiveTab('ops')
     }
   }, [cliente, activeTab, podeRelEstoque, podeRelProducao])
-
-  // Dispara sempre que periodoAtivo mudar (inclusive no mount)
-  useEffect(() => {
-    carregarRelatorios(periodoAtivo.inicio, periodoAtivo.fim)
-  }, [periodoAtivo, cliente, podeRelEstoque, podeRelProducao])
 
   // Presets: atualiza input + aplica a query imediatamente
   const aplicarPreset = (index) => {
@@ -270,50 +198,13 @@ export function Relatorios() {
     return Array.from(map.values()).sort((a, b) => (b.total_entrada + Math.abs(b.total_saida)) - (a.total_entrada + Math.abs(a.total_saida)))
   }, [balanco, agruparMateriaPrima, filtroProduto, arvoreData])
 
-  // ─── OPs filtradas ────────────────────────────────────────────────────────
-  const opsView = useMemo(() => {
-    let base = ordensProducao
-    if (filtroStatusOP !== 'TODOS') base = base.filter(op => op.status === filtroStatusOP)
-    if (filtroOP) {
-      const t = filtroOP.toLowerCase()
-      base = base.filter(op => (op.materia_prima || '').toLowerCase().includes(t) || (op.lote || '').toLowerCase().includes(t) || String(op.id).includes(t))
-    }
-    return base
-  }, [ordensProducao, filtroOP, filtroStatusOP])
-
-  // ─── KPIs OPs ─────────────────────────────────────────────────────────────
-  const opKpis = useMemo(() => {
-    const totalEnviado = ordensProducao.reduce((s, o) => s + Number(o.peso_enviado||0), 0)
-    const totalRetornado = ordensProducao.reduce((s, o) => s + Number(o.peso_retornado||0), 0)
-    return {
-      total: ordensProducao.length,
-      concluidas: ordensProducao.filter(o => o.status === 'CONCLUIDA').length,
-      abertas: ordensProducao.filter(o => o.status === 'ABERTA').length,
-      totalEnviado, totalRetornado,
-      totalPerda: ordensProducao.reduce((s, o) => s + Number(o.perda||0), 0),
-      rendimento: totalEnviado > 0 ? ((totalRetornado / totalEnviado) * 100).toFixed(1) : '0.0'
-    }
-  }, [ordensProducao])
-
   // ─── CSV Balanço ──────────────────────────────────────────────────────────
   const exportarCSVBalanco = () => {
     if (!balancoView.length) return
     const header = "CODIGO;PRODUTO;CLASSIFICACAO;ENTRADAS_KG;SAIDAS_KG;BALANCO_KG\n"
-    const rows = balancoView.map(b => `${b.produto_id};${b.descricao};${b.classificacao};${(b.total_entrada||0).toFixed(2)};${(b.total_saida||0).toFixed(2)};${((b.total_entrada||0)-(b.total_saida||0)).toFixed(2)}`).join("\n")
+    const rows = balancoView.map(b => `${b.codigo || b.produto_id};${b.descricao};${b.classificacao};${(b.total_entrada||0).toFixed(2)};${(b.total_saida||0).toFixed(2)};${((b.total_entrada||0)-(b.total_saida||0)).toFixed(2)}`).join("\n")
     const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' })
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `Balanco_${dataInicio}_${dataFim}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a)
-  }
-
-  // ─── CSV OPs ──────────────────────────────────────────────────────────────
-  const exportarCSVOPs = () => {
-    if (!opsView.length) return
-    const header = "ID;MATERIA_PRIMA;LOTE;STATUS;PESO_ENVIADO_KG;PESO_RETORNADO_KG;PERDA_KG;RENDIMENTO_PCT;CX_GERADAS;KG_GERADOS;DATA_INICIO;DATA_FIM;OPERADOR\n"
-    const rows = opsView.map(op => {
-      const rend = op.peso_enviado > 0 ? ((op.peso_retornado / op.peso_enviado) * 100).toFixed(1) : '0.0'
-      return `${op.id};${op.materia_prima};${op.lote||''};${op.status};${fmtNum(op.peso_enviado)};${fmtNum(op.peso_retornado)};${fmtNum(op.perda)};${rend}%;${op.qtd_caixas_geradas};${fmtNum(op.kg_gerados)};${fmtDate(op.data_inicio)};${fmtDate(op.data_fim)};${op.operador_nome||''}`
-    }).join("\n")
-    const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' })
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `OPs_${dataInicio}_${dataFim}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a)
   }
 
   // ─── Charts Balanço ───────────────────────────────────────────────────────
@@ -332,12 +223,15 @@ export function Relatorios() {
         <div className="flex items-center gap-8 text-sm font-bold text-muted"><Calendar size={16} /> Período:</div>
         <div className="flex gap-8 flex-wrap items-center">
           {PRESETS.map((p, i) => (
-            <button key={i} onClick={() => aplicarPreset(i)} style={{
-              padding: '5px 14px', borderRadius: 20, fontSize: 12, fontWeight: 600, border: '1.5px solid',
-              borderColor: presetAtivo === i ? 'var(--primary)' : 'transparent',
-              backgroundColor: presetAtivo === i ? 'var(--primary-light)' : 'var(--bg-2)',
-              color: presetAtivo === i ? 'var(--primary)' : 'var(--text-muted)'
-            }}>{p.label}</button>
+            <button
+              key={i}
+              type="button"
+              onClick={() => aplicarPreset(i)}
+              className={`btn btn--sm ${presetAtivo === i ? 'btn--primary' : 'btn--ghost'}`}
+              style={{ borderRadius: 20 }}
+            >
+              {p.label}
+            </button>
           ))}
           <div style={{ width: 1, height: 24, background: 'var(--border)', margin: '0 4px' }} />
           <input
@@ -355,11 +249,7 @@ export function Relatorios() {
             onChange={e => { setDataFim(e.target.value); setPresetAtivo(null) }}
             onKeyDown={e => e.key === 'Enter' && buscar()}
           />
-          <button onClick={buscar} style={{
-            padding: '6px 18px', borderRadius: 20, fontSize: 12, fontWeight: 700,
-            background: 'var(--primary)', color: '#fff', border: 'none', cursor: 'pointer',
-            display: 'flex', alignItems: 'center', gap: 6
-          }}>
+          <button type="button" className="btn btn--primary btn--sm" onClick={buscar} style={{ borderRadius: 20 }}>
             <Search size={13} /> Buscar
           </button>
         </div>
