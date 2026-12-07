@@ -708,12 +708,18 @@ export function Pedidos() {
   const abrirNovoPedido = () => {
     resetarFormulario()
     setAba('FORM')
+    pedidosQueries.listarSaldosProdutosParaPedido(null).then(setProdutos).catch(() => {})
   }
 
   const abrirEditarPedido = async (pedId) => {
     try {
-      const ped = await pedidosQueries.obterPedido(pedId)
+      const [ped, listaProd] = await Promise.all([
+        pedidosQueries.obterPedido(pedId),
+        pedidosQueries.listarSaldosProdutosParaPedido(pedId).catch(() => null),
+      ])
       if (!ped) return toastError('Pedido não encontrado.')
+      if (Array.isArray(listaProd)) setProdutos(listaProd)
+      const catalogoAtual = Array.isArray(listaProd) ? listaProd : produtos
       if (['EXPEDIDO', 'CANCELADO'].includes(ped.status)) {
         return toastWarning(`Pedidos no status ${STATUS_BADGE[ped.status]?.label || ped.status} não podem ser editados.`)
       }
@@ -746,7 +752,7 @@ export function Pedidos() {
       setDescGlobalInput('')
       setItensForm(
         (ped.itens || []).map((it) => {
-          const prodCatalogo = produtos.find((p) => String(p.id) === String(it.produto_id))
+          const prodCatalogo = catalogoAtual.find((p) => String(p.id) === String(it.produto_id))
           const pm = Number(it.peso_medio_cx || prodCatalogo?.peso_medio_cx || prodCatalogo?.peso_padrao_cx || 0)
           return {
             produto_id: it.produto_id,

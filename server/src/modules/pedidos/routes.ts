@@ -46,6 +46,7 @@ import {
   toDec,
   toNum,
 } from '../wms/helpers.js'
+import { calcularSaldosLivresProdutos } from '../wms/estoqueDisponivelHelper.js'
 
 const PERM_PED_READ = ['pedidos_consultar', 'pedidos', 'financeiro_pedidos', 'saida', 'expedicao']
 
@@ -405,53 +406,66 @@ export function registerPedidosRoutes(app: FastifyInstance, conn: DbConnection):
     { preHandler: requirePermission([...PERM_PED_READ, 'produtos'], { write: false, bloquearCliente: true }) },
     async (req) => {
       const ctx = req.authCtx!
-      const rows = await conn.db
-        .select({
-          id: produtos.id,
-          codigo: produtos.codigo,
-          codigo_auxiliar: produtos.codigoAuxiliar,
-          ean: produtos.ean,
-          descricao: produtos.descricao,
-          unidade: produtos.unidade,
-          grupo: produtos.grupo,
-          classificacao: produtos.classificacao,
-          valor_unitario: produtos.valorUnitario,
-          custo_medio_kg: produtos.custoMedioKg,
-          peso_padrao_cx: produtos.pesoPadraoCx,
-          qtd_caixas: sql<number>`COUNT(${estoqueCaixas.id})::int`,
-          saldo_caixas: sql<number>`COUNT(${estoqueCaixas.id})::int`,
-          saldo_kg: sql<string>`COALESCE(ROUND(SUM(${estoqueCaixas.pesoKg}), 3), 0)`,
-          peso_medio_cx: sql<string>`COALESCE(ROUND(AVG(${estoqueCaixas.pesoKg}), 4), 0)`,
-        })
-        .from(produtos)
-        .leftJoin(
-          estoqueCaixas,
-          and(
-            eq(estoqueCaixas.produtoId, produtos.id),
-            eq(estoqueCaixas.tenantId, ctx.tenantId),
-            eq(estoqueCaixas.filialId, ctx.filialId),
-            eq(estoqueCaixas.status, 'DISPONIVEL'),
-          ),
-        )
-        .where(
-          and(
-            eq(produtos.tenantId, ctx.tenantId),
-            eq(produtos.ativo, 1),
-            sql`${produtos.tipoProduto} NOT IN ('Insumos', 'Sistema')`,
-          ),
-        )
-        .groupBy(produtos.id)
-        .orderBy(produtos.descricao)
+      const q = req.query as { ignorePedidoId?: string }
+      const ignorePedidoId = q.ignorePedidoId
+        ? parseUuidOrBadRequest(q.ignorePedidoId, 'ignorePedidoId')
+        : null
+
+      const [rows, saldosLivres] = await Promise.all([
+        conn.db
+          .select({
+            id: produtos.id,
+            codigo: produtos.codigo,
+            codigo_auxiliar: produtos.codigoAuxiliar,
+            ean: produtos.ean,
+            descricao: produtos.descricao,
+            unidade: produtos.unidade,
+            grupo: produtos.grupo,
+            classificacao: produtos.classificacao,
+            valor_unitario: produtos.valorUnitario,
+            custo_medio_kg: produtos.custoMedioKg,
+            peso_padrao_cx: produtos.pesoPadraoCx,
+          })
+          .from(produtos)
+          .where(
+            and(
+              eq(produtos.tenantId, ctx.tenantId),
+              eq(produtos.ativo, 1),
+              sql`${produtos.tipoProduto} NOT IN ('Insumos', 'Sistema')`,
+            ),
+          )
+          .orderBy(produtos.descricao),
+        calcularSaldosLivresProdutos(conn.db, {
+          tenantId: ctx.tenantId,
+          filialId: ctx.filialId,
+          ignorePedidoId,
+        }),
+      ])
 
       return {
-        data: rows.map((r) => ({
-          ...r,
-          valor_unitario: toNum(r.valor_unitario, 0),
-          custo_medio_kg: toNum(r.custo_medio_kg, 0),
-          peso_padrao_cx: r.peso_padrao_cx != null ? toNum(r.peso_padrao_cx, 0) : null,
-          saldo_kg: toNum(r.saldo_kg, 0),
-          peso_medio_cx: toNum(r.peso_medio_cx, 0),
-        })),
+        data: rows.map((r) => {
+          const s = saldosLivres.get(r.id)
+          const cxDisp = s?.disponivel_caixas ?? 0
+          const kgDisp = s?.disponivel_kg ?? 0
+          return {
+            ...r,
+            valor_unitario: toNum(r.valor_unitario, 0),
+            custo_medio_kg: toNum(r.custo_medio_kg, 0),
+            peso_padrao_cx: r.peso_padrao_cx != null ? toNum(r.peso_padrao_cx, 0) : null,
+            qtd_caixas: cxDisp,
+            saldo_caixas: cxDisp,
+            saldo_kg: kgDisp,
+            saldo_fisico_caixas: s?.fisico_caixas ?? 0,
+            saldo_fisico_kg: s?.fisico_kg ?? 0,
+            reservado_op_caixas: s?.reservado_op_caixas ?? 0,
+            reservado_op_kg: s?.reservado_op_kg ?? 0,
+            reservado_pedido_caixas: s?.reservado_pedido_caixas ?? 0,
+            reservado_pedido_kg: s?.reservado_pedido_kg ?? 0,
+            reservado_total_caixas: s?.reservado_total_caixas ?? 0,
+            reservado_total_kg: s?.reservado_total_kg ?? 0,
+            peso_medio_cx: s?.peso_medio_cx ?? 0,
+          }
+        }),
       }
     },
   )
@@ -562,7 +576,7 @@ export function registerPedidosRoutes(app: FastifyInstance, conn: DbConnection):
             .orderBy(romaneiosItens.createdAt)
         : []
 
-      const [parcelasRows, vendRow, fpRow, lcRow, natRow, nfAuthRow] = await Promise.all([
+      const [parcelasRows, vendRow, fpRow, lcRow, natRow, nfAuthRow, saldosItensLivres] = await Promise.all([
         conn.db
           .select()
           .from(pedidosParcelas)
@@ -592,6 +606,12 @@ export function registerPedidosRoutes(app: FastifyInstance, conn: DbConnection):
             ),
           )
           .limit(1),
+        calcularSaldosLivresProdutos(conn.db, {
+          tenantId: ctx.tenantId,
+          filialId: ctx.filialId,
+          produtoIds: itens.map((it) => it.produto_id),
+          ignorePedidoId: pedidoId,
+        }),
       ])
 
       return {
@@ -659,23 +679,27 @@ export function registerPedidosRoutes(app: FastifyInstance, conn: DbConnection):
             vencimento: p.vencimento,
             valor: toNum(p.valor, 0),
           })),
-          itens: itens.map((it) => ({
-            ...it,
-            qtd_kg_solicitada: toNum(it.qtd_kg_solicitada, 0),
-            qtd_caixas_solicitada:
-              it.qtd_caixas_solicitada != null ? toNum(it.qtd_caixas_solicitada, 0) : null,
-            qtd_solicitada_exibicao:
-              it.qtd_solicitada_exibicao != null ? toNum(it.qtd_solicitada_exibicao, 0) : null,
-            preco_unitario: toNum(it.preco_unitario, 0),
-            preco_tabela_ref: it.preco_tabela_ref != null ? toNum(it.preco_tabela_ref, 0) : null,
-            custo_unitario_ref: toNum(it.custo_unitario_ref, 0),
-            margem_item_pct: it.margem_item_pct != null ? toNum(it.margem_item_pct, 0) : null,
-            desconto_pct: toNum(it.desconto_pct, 0),
-            desconto_valor: toNum(it.desconto_valor, 0),
-            estoque_disponivel_kg: toNum(it.estoque_disponivel_kg, 0),
-            peso_medio_cx: toNum(it.peso_medio_cx, 0),
-            kg_separado: toNum(it.kg_separado, 0),
-          })),
+          itens: itens.map((it) => {
+            const sLivre = saldosItensLivres.get(it.produto_id)
+            return {
+              ...it,
+              qtd_kg_solicitada: toNum(it.qtd_kg_solicitada, 0),
+              qtd_caixas_solicitada:
+                it.qtd_caixas_solicitada != null ? toNum(it.qtd_caixas_solicitada, 0) : null,
+              qtd_solicitada_exibicao:
+                it.qtd_solicitada_exibicao != null ? toNum(it.qtd_solicitada_exibicao, 0) : null,
+              preco_unitario: toNum(it.preco_unitario, 0),
+              preco_tabela_ref: it.preco_tabela_ref != null ? toNum(it.preco_tabela_ref, 0) : null,
+              custo_unitario_ref: toNum(it.custo_unitario_ref, 0),
+              margem_item_pct: it.margem_item_pct != null ? toNum(it.margem_item_pct, 0) : null,
+              desconto_pct: toNum(it.desconto_pct, 0),
+              desconto_valor: toNum(it.desconto_valor, 0),
+              estoque_disponivel_kg: sLivre ? sLivre.disponivel_kg : toNum(it.estoque_disponivel_kg, 0),
+              estoque_disponivel_caixas: sLivre ? sLivre.disponivel_caixas : it.estoque_disponivel_caixas,
+              peso_medio_cx: sLivre?.peso_medio_cx || toNum(it.peso_medio_cx, 0),
+              kg_separado: toNum(it.kg_separado, 0),
+            }
+          }),
           caixas: caixasRomaneio.map((c) => ({ ...c, peso_kg: toNum(c.peso_kg, 0) })),
         },
       }

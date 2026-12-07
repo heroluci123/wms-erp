@@ -279,7 +279,7 @@ function OpItemPrevistoRow({
           {mostrarSaldo && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 4, fontSize: 11 }}>
               <span style={{ color: comSaldo ? '#4ade80' : '#94a3b8', fontWeight: 600 }}>
-                Saldo: {fmtKg2(item.saldo_kg || 0)} ({Number(item.saldo_caixas || 0)} cx)
+                Saldo disponível: {fmtKg2(item.saldo_kg || 0)} ({Number(item.saldo_caixas || 0)} cx)
               </span>
               {Number(item.peso_medio_cx || 0) > 0 && (
                 <span style={{ color: 'var(--text-muted)' }}>
@@ -288,7 +288,7 @@ function OpItemPrevistoRow({
               )}
               {acimaDoSaldo && (
                 <span style={{ color: '#fbbf24', fontWeight: 700 }}>
-                  • Acima do saldo
+                  • Acima do saldo disponível
                 </span>
               )}
             </div>
@@ -580,8 +580,43 @@ export function Producao() {
   }
 
   // ── ADM: Criar / Editar OP ─────────────────────────────────────────────────
+  const recarregarProdutosSaldo = async (ignoreOpId = null) => {
+    try {
+      const prods = await producaoQueries.listarProdutosComSaldoOP(ignoreOpId)
+      setProdutos(prods)
+      const byId = new Map(prods.map(p => [String(p.id), p]))
+      setOpForm(prev => ({
+        ...prev,
+        itensEntrada: prev.itensEntrada.map(item => {
+          const p = byId.get(String(item.produto_id))
+          if (!p) return item
+          return {
+            ...item,
+            saldo_kg: Number(p.saldo_kg || 0),
+            saldo_caixas: Number(p.qtd_caixas ?? p.saldo_caixas ?? 0),
+            peso_medio_cx: Number(p.peso_medio_cx || item.peso_medio_cx || 0),
+          }
+        }),
+        itensSaida: prev.itensSaida.map(item => {
+          const p = byId.get(String(item.produto_id))
+          if (!p) return item
+          return {
+            ...item,
+            saldo_kg: Number(p.saldo_kg || 0),
+            saldo_caixas: Number(p.qtd_caixas ?? p.saldo_caixas ?? 0),
+            peso_medio_cx: Number(p.peso_medio_cx || item.peso_medio_cx || 0),
+          }
+        }),
+      }))
+      return prods
+    } catch {
+      return null
+    }
+  }
+
   const iniciarNovaOpAdm = () => {
     if (!isAdm) return
+    setOpSelecionada(null)
     setEditOpId(null)
     setOpForm({
       nome: '',
@@ -592,6 +627,7 @@ export function Producao() {
       itensSaida: [],
     })
     setAbaPrincipal('config')
+    recarregarProdutosSaldo(null)
   }
 
   const iniciarEdicaoOpAdm = (det) => {
@@ -607,6 +643,7 @@ export function Producao() {
     })
     setOpSelecionada(null)
     setAbaPrincipal('config')
+    recarregarProdutosSaldo(det.id)
   }
 
   const adicionarItemPrevisto = (tipoLista, prod) => {
@@ -843,6 +880,7 @@ export function Producao() {
       `${novoInsumo.produto_descricao} (${fmtKg2(pesoAdicionado)}) alocada na ${opSelecionada.codigo}.${remAutoTxt}`,
     )
     setScanEntrada('')
+    recarregarProdutosSaldo(null)
     setTimeout(() => entradaRef.current?.focus(), 60)
   }
 
@@ -1154,6 +1192,7 @@ export function Producao() {
     toastSuccess('Item removido', 'Registro estornado da OP.')
     setFeedbackEntrada(null)
     await abrirDetalhesOP(opSelecionada.id, true)
+    recarregarProdutosSaldo(null)
   }
 
   const abrirDossieCompleto = (opId) => {
@@ -2177,7 +2216,7 @@ export function Producao() {
                 <h4 style={{ margin: 0, fontSize: 13, fontWeight: 700, color: '#fbbf24' }}>
                   Itens Previstos de ENTRADA (Matéria-Prima)
                 </h4>
-                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Com saldo em estoque primeiro</span>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Com saldo disponível primeiro</span>
               </div>
               <SeletorProdutoInline
                 produtos={produtos}

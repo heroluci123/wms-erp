@@ -43,8 +43,8 @@ export async function liberarOP(op_id) {
   return apiRequest(`/api/ops/${op_id}/liberar`, { method: 'POST' })
 }
 
-export async function listarProdutosComSaldoOP() {
-  return (await apiRequest('/api/ops/produtos-saldo')).data
+export async function listarProdutosComSaldoOP(ignoreOpId = null) {
+  return (await apiRequest(`/api/ops/produtos-saldo${buildQueryString({ ignoreOpId: ignoreOpId || undefined })}`)).data
 }
 
 export async function detalhesOP(op_id) {

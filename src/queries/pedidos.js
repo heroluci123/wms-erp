@@ -13,8 +13,8 @@ export const pedidosQueries = {
     return { id: res.id, ...dados }
   },
 
-  async listarSaldosProdutosParaPedido() {
-    return (await apiRequest('/api/pedidos/saldos-produtos')).data
+  async listarSaldosProdutosParaPedido(ignorePedidoId = null) {
+    return (await apiRequest(`/api/pedidos/saldos-produtos${buildQueryString({ ignorePedidoId: ignorePedidoId || undefined })}`)).data
   },
 
   async listarPedidosPainel(filtros = {}) {

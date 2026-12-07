@@ -34,6 +34,7 @@ import {
   toNum,
   validarPesagemTaraPayload,
 } from '../wms/helpers.js'
+import { calcularSaldosLivresProdutos } from '../wms/estoqueDisponivelHelper.js'
 
 const PERM_OP_READ = [
   'retorno_producao',
@@ -118,47 +119,53 @@ export function registerProducaoRoutes(app: FastifyInstance, conn: DbConnection)
     { preHandler: requirePermission([...PERM_OP_READ, 'produtos'], { write: false, bloquearCliente: true }) },
     async (req) => {
       const ctx = req.authCtx!
-      const rows = await conn.db
-        .select({
-          id: produtos.id,
-          codigo: produtos.codigo,
-          ean: produtos.ean,
-          descricao: produtos.descricao,
-          unidade: produtos.unidade,
-          grupo: produtos.grupo,
-          tipo_produto: produtos.tipoProduto,
-          classificacao: produtos.classificacao,
-          peso_padrao_cx: produtos.pesoPadraoCx,
-          qtd_caixas: sql<number>`COUNT(${estoqueCaixas.id})::int`,
-          saldo_caixas: sql<number>`COUNT(${estoqueCaixas.id})::int`,
-          saldo_kg: sql<string>`COALESCE(ROUND(SUM(${estoqueCaixas.pesoKg}), 3), 0)`,
-          peso_medio_cx: sql<string>`COALESCE(ROUND(AVG(${estoqueCaixas.pesoKg}), 4), ${produtos.pesoPadraoCx}, 0)`,
-        })
-        .from(produtos)
-        .leftJoin(
-          estoqueCaixas,
-          and(
-            eq(estoqueCaixas.produtoId, produtos.id),
-            eq(estoqueCaixas.tenantId, ctx.tenantId),
-            eq(estoqueCaixas.filialId, ctx.filialId),
-            eq(estoqueCaixas.status, 'DISPONIVEL'),
-          ),
-        )
-        .where(and(eq(produtos.tenantId, ctx.tenantId), eq(produtos.ativo, 1)))
-        .groupBy(produtos.id)
-        .orderBy(produtos.descricao)
+      const q = req.query as { ignoreOpId?: string }
+      const ignoreOpId = q.ignoreOpId ? parseUuidOrBadRequest(q.ignoreOpId, 'ignoreOpId') : null
+
+      const [rows, saldosLivres] = await Promise.all([
+        conn.db
+          .select({
+            id: produtos.id,
+            codigo: produtos.codigo,
+            ean: produtos.ean,
+            descricao: produtos.descricao,
+            unidade: produtos.unidade,
+            grupo: produtos.grupo,
+            tipo_produto: produtos.tipoProduto,
+            classificacao: produtos.classificacao,
+            peso_padrao_cx: produtos.pesoPadraoCx,
+          })
+          .from(produtos)
+          .where(and(eq(produtos.tenantId, ctx.tenantId), eq(produtos.ativo, 1)))
+          .orderBy(produtos.descricao),
+        calcularSaldosLivresProdutos(conn.db, {
+          tenantId: ctx.tenantId,
+          filialId: ctx.filialId,
+          ignoreOpId,
+        }),
+      ])
 
       return {
         data: rows.map((r) => {
-          const cx = Number(r.qtd_caixas ?? r.saldo_caixas ?? 0)
-          const kg = toNum(r.saldo_kg, 0)
-          const media = toNum(r.peso_medio_cx, 0) || (cx > 0 && kg > 0 ? Number((kg / cx).toFixed(4)) : 0)
+          const s = saldosLivres.get(r.id)
+          const pesoPadrao = r.peso_padrao_cx != null ? toNum(r.peso_padrao_cx, 0) : null
+          const cxDisp = s?.disponivel_caixas ?? 0
+          const kgDisp = s?.disponivel_kg ?? 0
+          const media = s?.peso_medio_cx || pesoPadrao || 0
           return {
             ...r,
-            qtd_caixas: cx,
-            saldo_caixas: cx,
-            saldo_kg: kg,
-            peso_padrao_cx: r.peso_padrao_cx != null ? toNum(r.peso_padrao_cx, 0) : null,
+            qtd_caixas: cxDisp,
+            saldo_caixas: cxDisp,
+            saldo_kg: kgDisp,
+            saldo_fisico_caixas: s?.fisico_caixas ?? 0,
+            saldo_fisico_kg: s?.fisico_kg ?? 0,
+            reservado_op_caixas: s?.reservado_op_caixas ?? 0,
+            reservado_op_kg: s?.reservado_op_kg ?? 0,
+            reservado_pedido_caixas: s?.reservado_pedido_caixas ?? 0,
+            reservado_pedido_kg: s?.reservado_pedido_kg ?? 0,
+            reservado_total_caixas: s?.reservado_total_caixas ?? 0,
+            reservado_total_kg: s?.reservado_total_kg ?? 0,
+            peso_padrao_cx: pesoPadrao,
             peso_medio_cx: media,
           }
         }),

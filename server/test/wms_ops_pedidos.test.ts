@@ -1594,3 +1594,209 @@ test('WMS Parte 2H: Codigo amigavel INV-XXXX + Bipar Complemento (caixa faltante
     await conn.close()
   }
 })
+
+test('WMS Parte 2I: Saldo disponivel p/ OP e Pedido desconta reservas de OPs abertas e Pedidos sem dupla subtracao', async () => {
+  const { conn, app, headers, mpId, taraId, clienteId } = await setupBaseApp()
+  try {
+    // 1. Estocar 2 caixas de MP (26.00 kg e 26.65 kg liquidos -> total 52.65 kg, media 26.325 kg/cx)
+    const rec1 = await app.inject({
+      method: 'POST',
+      url: '/api/recebimento/caixa',
+      headers,
+      payload: {
+        ean_caixa: '0025999001003235',
+        produto_id: mpId,
+        endereco: 'REC',
+        data_producao: '2026-12-07',
+        validade: '2027-12-01',
+        peso_bruto_kg: 27.0,
+        tara_id: taraId,
+        tara_kg: 1.0,
+      },
+    })
+    assert.equal(rec1.statusCode, 201, rec1.body)
+
+    const rec2 = await app.inject({
+      method: 'POST',
+      url: '/api/recebimento/caixa',
+      headers,
+      payload: {
+        ean_caixa: '0025999002003235',
+        produto_id: mpId,
+        endereco: 'REC',
+        data_producao: '2026-12-07',
+        validade: '2027-12-01',
+        peso_bruto_kg: 27.65,
+        tara_id: taraId,
+        tara_kg: 1.0,
+      },
+    })
+    assert.equal(rec2.statusCode, 201, rec2.body)
+
+    const getSaldoOp = async (ignoreOpId?: string) => {
+      const url = ignoreOpId
+        ? `/api/ops/produtos-saldo?ignoreOpId=${ignoreOpId}`
+        : '/api/ops/produtos-saldo'
+      const res = await app.inject({ method: 'GET', url, headers })
+      assert.equal(res.statusCode, 200, res.body)
+      return (res.json().data as Array<any>).find((p) => p.id === mpId)
+    }
+
+    const getSaldoPed = async (ignorePedidoId?: string) => {
+      const url = ignorePedidoId
+        ? `/api/pedidos/saldos-produtos?ignorePedidoId=${ignorePedidoId}`
+        : '/api/pedidos/saldos-produtos'
+      const res = await app.inject({ method: 'GET', url, headers })
+      assert.equal(res.statusCode, 200, res.body)
+      return (res.json().data as Array<any>).find((p) => p.id === mpId)
+    }
+
+    // Inicialmente: 2 cx / 52.65 kg disponiveis
+    const s0 = await getSaldoOp()
+    assert.equal(s0.saldo_caixas, 2)
+    assert.equal(s0.saldo_kg, 52.65)
+
+    // 2. Criar OP #1 prevendo 1 cx de entrada -> saldo livre cai para 1 cx (~26.325 kg)
+    const op1Res = await app.inject({
+      method: 'POST',
+      url: '/api/ops',
+      headers,
+      payload: {
+        nome: 'OP 1 Contra File',
+        status: 'LIBERADA',
+        itensPrevistos: [
+          {
+            tipo: 'ENTRADA',
+            produto_id: mpId,
+            unidade_prevista: 'CX',
+            qtd_caixas_prevista: 1,
+            peso_kg_previsto: 26.32,
+          },
+        ],
+      },
+    })
+    assert.equal(op1Res.statusCode, 201, op1Res.body)
+    const op1Id = op1Res.json().id as string
+
+    const s1 = await getSaldoOp()
+    assert.equal(s1.saldo_caixas, 1, 'Ao criar OP #1 com 1 cx, deve restar apenas 1 cx disponivel')
+    assert.equal(s1.qtd_caixas, 1)
+    assert.equal(s1.saldo_kg, 26.325)
+    assert.equal(s1.reservado_op_caixas, 1)
+
+    // Editando a propria OP #1 (?ignoreOpId=op1Id): ve novamente 2 cx
+    const s1Edit = await getSaldoOp(op1Id)
+    assert.equal(s1Edit.saldo_caixas, 2)
+    assert.equal(s1Edit.saldo_kg, 52.65)
+
+    // Tela de Pedidos tambem enxerga apenas 1 cx disponivel
+    const sPed1 = await getSaldoPed()
+    assert.equal(sPed1.saldo_caixas, 1)
+    assert.equal(sPed1.reservado_op_caixas, 1)
+
+    // 3. Bipar 1 caixa fisica na OP #1 -> caixa vira RESERVADA, mas saldo livre CONTINUA 1 cx (sem dupla subtracao!)
+    const bip1 = await app.inject({
+      method: 'POST',
+      url: `/api/ops/${op1Id}/entrar-caixa`,
+      headers,
+      payload: { ean: '0025999001003235', forcarConfirmacao: true },
+    })
+    assert.equal(bip1.statusCode, 200, bip1.body)
+    assert.equal(bip1.json().success, true)
+
+    const s2 = await getSaldoOp()
+    assert.equal(s2.saldo_caixas, 1, 'Apos bipar a caixa da OP #1, nao pode descontar duas vezes')
+    assert.equal(s2.saldo_kg, 26.65)
+    assert.equal(s2.reservado_op_caixas, 0)
+
+    // 4. Criar OP #2 prevendo 1 cx -> saldo livre zera (0 cx / 0 kg)
+    const op2Res = await app.inject({
+      method: 'POST',
+      url: '/api/ops',
+      headers,
+      payload: {
+        nome: 'OP 2 Contra File Porcionado',
+        status: 'LIBERADA',
+        itensPrevistos: [
+          {
+            tipo: 'ENTRADA',
+            produto_id: mpId,
+            unidade_prevista: 'CX',
+            qtd_caixas_prevista: 1,
+            peso_kg_previsto: 26.65,
+          },
+        ],
+      },
+    })
+    assert.equal(op2Res.statusCode, 201, op2Res.body)
+    const op2Id = op2Res.json().id as string
+
+    const s3 = await getSaldoOp()
+    assert.equal(s3.saldo_caixas, 0)
+    assert.equal(s3.saldo_kg, 0)
+
+    // Tentar liberar Pedido dessa MP enquanto OP #2 reserva a ultima caixa -> deve bloquear estoque!
+    const pedBloqRes = await app.inject({
+      method: 'POST',
+      url: '/api/pedidos',
+      headers,
+      payload: {
+        titulo: 'Pedido bloqueado por OP aberta',
+        cliente_id: clienteId,
+        liberar: true,
+        itens: [{ produto_id: mpId, qtd_kg_solicitada: 20, preco_unitario: 45 }],
+      },
+    })
+    assert.equal(pedBloqRes.statusCode, 201, pedBloqRes.body)
+    assert.equal(pedBloqRes.json().status, 'BLOQUEADO_ESTOQUE')
+
+    // 5. Cancelar OP #2 -> saldo livre volta para 1 cx (26.65 kg)
+    const cancOp2 = await app.inject({
+      method: 'POST',
+      url: `/api/ops/${op2Id}/cancelar`,
+      headers,
+    })
+    assert.equal(cancOp2.statusCode, 200, cancOp2.body)
+
+    const s4 = await getSaldoOp()
+    assert.equal(s4.saldo_caixas, 1)
+    assert.equal(s4.saldo_kg, 26.65)
+
+    // 6. Criar Pedido LIBERADO pedindo 1 cx -> saldo livre para nova OP zera novamente
+    const pedOkRes = await app.inject({
+      method: 'POST',
+      url: '/api/pedidos',
+      headers,
+      payload: {
+        titulo: 'Pedido reservando ultima caixa',
+        cliente_id: clienteId,
+        liberar: true,
+        itens: [
+          {
+            produto_id: mpId,
+            unidade_solicitada: 'CX',
+            qtd_caixas_solicitada: 1,
+            qtd_kg_solicitada: 26.65,
+            preco_unitario: 45,
+          },
+        ],
+      },
+    })
+    assert.equal(pedOkRes.statusCode, 201, pedOkRes.body)
+    assert.equal(pedOkRes.json().status, 'LIBERADO')
+    const pedOkId = pedOkRes.json().id as string
+
+    const s5 = await getSaldoOp()
+    assert.equal(s5.saldo_caixas, 0)
+    assert.equal(s5.saldo_kg, 0)
+    assert.equal(s5.reservado_pedido_caixas, 1)
+
+    // Editando o proprio pedido (?ignorePedidoId=pedOkId) ve 1 cx disponivel
+    const sPedEdit = await getSaldoPed(pedOkId)
+    assert.equal(sPedEdit.saldo_caixas, 1)
+    assert.equal(sPedEdit.saldo_kg, 26.65)
+  } finally {
+    await app.close()
+    await conn.close()
+  }
+})
