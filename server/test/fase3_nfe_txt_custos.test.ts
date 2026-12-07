@@ -555,3 +555,61 @@ test('Fase 3: Multi-TXT (sem XML) + De-Para + Pré-Caixas Doca + XML NF-e + Moto
     await conn.close?.()
   }
 })
+
+test('Fase 3B: Layout 13 colunas Paula & Ribeiro / Agua Santa (sem descricao, com lote na col 13 e NF na col 10)', async () => {
+  const conn = await createDbConnection(TEST_ENV)
+  await runMigrationsAndSeed(conn)
+  const app = await buildApp(conn, TEST_ENV)
+
+  try {
+    const token = await loginAs(app, 'Luciano', '7410')
+    const headers = { authorization: `Bearer ${token}` }
+
+    const resLayouts = await app.inject({ method: 'GET', url: '/api/compras/layouts-txt', headers })
+    assert.equal(resLayouts.statusCode, 200)
+    const layout13 = (resLayouts.json().data as Array<any>).find((l) => /13\s*colunas/i.test(l.nome || ''))
+    assert.ok(layout13, 'Layout padrao 13 colunas (Paula & Ribeiro / Agua Santa) deve existir no seed')
+
+    const txtAguaSanta = [
+      'AGUA SANTA CONSULTORIA E PARTICIPACOES LTDA (PA2);0025767231008466;8466;;04122026;04122026;04122026;04122027;07122026;228569;20;27,86;36600',
+      'AGUA SANTA CONSULTORIA E PARTICIPACOES LTDA (PA2);0025767354008466;8466;;04122026;04122026;04122026;04122027;07122026;228569;20;28,22;36600',
+      'AGUA SANTA CONSULTORIA E PARTICIPACOES LTDA (PA2);0025767464003126;3126;;04122026;04122026;04122026;04122027;07122026;228569;4;24,89;36601',
+      'AGUA SANTA CONSULTORIA E PARTICIPACOES LTDA (PA2);0025767468003126;3126;;04122026;04122026;04122026;04122027;07122026;228569;4;26,64;36601',
+    ].join('\n')
+
+    const resPrev = await app.inject({
+      method: 'POST',
+      url: '/api/compras/txt/parse-preview',
+      headers,
+      payload: {
+        arquivos: [{ nome: 'ETIQUETAS_AGUA_SANTA_07122026.txt', conteudo: txtAguaSanta }],
+        layout_id: layout13.id,
+      },
+    })
+    assert.equal(resPrev.statusCode, 200, resPrev.body)
+    const body = resPrev.json()
+    assert.equal(body.resumo.linhas_invalidas.length, 0)
+    assert.equal(body.resumo.total_unicas, 4)
+    assert.equal(body.resumo.total_pecas, 48)
+    assert.equal(body.resumo.total_peso_kg, 107.61)
+    assert.equal(body.codigos_encontrados.length, 2)
+
+    const c1 = body.caixas.find((c: any) => c.ean_caixa === '0025767231008466')
+    assert.ok(c1)
+    assert.equal(c1.codigo_produto_fornecedor, '8466')
+    assert.equal(c1.descricao_produto_fornecedor, '')
+    assert.equal(c1.data_producao, '2026-12-04')
+    assert.equal(c1.validade, '2027-12-04')
+    assert.equal(c1.documento_origem, '228569')
+    assert.equal(c1.qtd_pecas, 20)
+    assert.equal(c1.peso_liquido_kg, 27.86)
+    assert.equal(c1.lote, '36600')
+
+    const c3 = body.caixas.find((c: any) => c.ean_caixa === '0025767464003126')
+    assert.equal(c3.lote, '36601')
+    assert.equal(c3.codigo_produto_fornecedor, '3126')
+  } finally {
+    await app.close()
+    await conn.close?.()
+  }
+})

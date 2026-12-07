@@ -88,7 +88,10 @@ export function parseTxtEtiquetasBatch(
   const saltar = Math.max(0, Number(layout.saltar_linhas || 0))
   const fmtData = layout.formato_data || 'DDMMYYYY'
   const decPonto = Boolean(layout.decimal_ponto)
-  const colMap = { ...DEFAULT_MAP, ...(layout.mapeamento_json || {}) }
+  const hasExplicitMap = Boolean(
+    layout.mapeamento_json && Object.keys(layout.mapeamento_json).length > 0,
+  )
+  const colMap = hasExplicitMap ? { ...layout.mapeamento_json } : { ...DEFAULT_MAP }
 
   const getCol = (cols: string[], key: string): string => {
     const idx1 = Number(colMap[key] || 0)
@@ -140,6 +143,7 @@ export function parseTxtEtiquetasBatch(
       const pecasNum = parseNumTxt(getCol(cols, 'qtd_pecas'), decPonto)
       const dtProd = parseDataTxt(getCol(cols, 'data_producao'), fmtData)
       const dtVal = parseDataTxt(getCol(cols, 'data_validade'), fmtData)
+      const loteCol = getCol(cols, 'lote')
 
       porEan.set(ean, {
         ean_caixa: ean,
@@ -149,7 +153,7 @@ export function parseTxtEtiquetasBatch(
         qtd_pecas: Number.isFinite(pecasNum) && pecasNum > 0 ? Math.trunc(pecasNum) : null,
         data_producao: dtProd,
         validade: dtVal,
-        lote: loteFromIso(dtProd),
+        lote: loteCol || loteFromIso(dtProd),
         romaneio_origem: getCol(cols, 'romaneio_origem'),
         documento_origem: getCol(cols, 'documento_origem'),
         origem_texto: getCol(cols, 'origem_texto'),

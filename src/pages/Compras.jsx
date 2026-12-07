@@ -154,15 +154,16 @@ export function Compras() {
     saltar_linhas: 0,
     formato_data: 'DDMMYYYY',
     decimal_ponto: false,
-    col_ean: 3,
-    col_cod: 4,
-    col_desc: 5,
-    col_peso: 6,
-    col_pecas: 7,
-    col_prod: 8,
-    col_val: 9,
-    col_romaneio: 2,
+    col_ean: 2,
+    col_cod: 3,
+    col_desc: 0,
+    col_peso: 12,
+    col_pecas: 11,
+    col_prod: 5,
+    col_val: 8,
+    col_romaneio: 0,
     col_doc: 10,
+    col_lote: 13,
   })
 
   const carregar = useCallback(async () => {
@@ -194,7 +195,8 @@ export function Compras() {
         setCentroCustoId(aux.centrosCusto[0].id)
       }
       if (!impLayoutId && lays?.length > 0) {
-        setImpLayoutId(lays[0].id)
+        const pref13 = lays.find((l) => /13\s*colunas/i.test(l.nome || ''))
+        setImpLayoutId((pref13 || lays[0]).id)
       }
       const marcPadrao =
         (aux?.marchantes || []).find((m) => Number(m.is_padrao) === 1)?.nome || aux?.marchantes?.[0]?.nome
@@ -708,6 +710,11 @@ export function Compras() {
     e.preventDefault()
     if (salvandoLayout) return
     if (!layForm.nome.trim()) return toastWarning('Layout', 'Informe o nome do layout.')
+    const toCol = (v) => {
+      if (v === '' || v === null || v === undefined) return 0
+      const n = Number(v)
+      return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0
+    }
     setSalvandoLayout(true)
     try {
       await comprasQueries.salvarLayoutTxt({
@@ -720,15 +727,16 @@ export function Compras() {
         decimal_ponto: Boolean(layForm.decimal_ponto),
         mapeamento_json: {
           origem_texto: 1,
-          romaneio_origem: Number(layForm.col_romaneio || 2),
-          ean: Number(layForm.col_ean || 3),
-          codigo_produto: Number(layForm.col_cod || 4),
-          descricao_produto: Number(layForm.col_desc || 5),
-          peso_liquido: Number(layForm.col_peso || 6),
-          qtd_pecas: Number(layForm.col_pecas || 7),
-          data_producao: Number(layForm.col_prod || 8),
-          data_validade: Number(layForm.col_val || 9),
-          documento_origem: Number(layForm.col_doc || 10),
+          romaneio_origem: toCol(layForm.col_romaneio),
+          ean: toCol(layForm.col_ean),
+          codigo_produto: toCol(layForm.col_cod),
+          descricao_produto: toCol(layForm.col_desc),
+          peso_liquido: toCol(layForm.col_peso),
+          qtd_pecas: toCol(layForm.col_pecas),
+          data_producao: toCol(layForm.col_prod),
+          data_validade: toCol(layForm.col_val),
+          documento_origem: toCol(layForm.col_doc),
+          lote: toCol(layForm.col_lote),
         },
       })
       toastSuccess('Layout TXT Criado', `Layout "${layForm.nome}" salvo!`)
@@ -1235,7 +1243,9 @@ export function Compras() {
                         <tr key={c.codigo_fornecedor}>
                           <td><span className="badge badge--neutral">{c.fonte}</span></td>
                           <td className="font-mono font-bold text-cyan">{c.codigo_fornecedor}</td>
-                          <td className="text-sm">{c.descricao_fornecedor}</td>
+                          <td className="text-sm">
+                            {c.descricao_fornecedor || <span className="text-muted text-xs">— (sem descrição no TXT)</span>}
+                          </td>
                           <td style={{ textAlign: 'right' }} className="font-mono text-xs">
                             {c.qtd_caixas > 0 ? `${c.qtd_caixas} cx • ` : ''}{fmtKg(c.peso_kg)}
                           </td>
@@ -1493,7 +1503,7 @@ export function Compras() {
                       <td className="font-mono">{l.delimitador}</td>
                       <td className="text-xs">{l.formato_data} • {Number(l.decimal_ponto) === 1 ? 'Ponto (.)' : 'Vírgula (,)'}</td>
                       <td className="text-xs font-mono text-muted">
-                        EAN:{l.mapeamento_json?.ean} | Cód:{l.mapeamento_json?.codigo_produto} | Peso:{l.mapeamento_json?.peso_liquido} | Pçs:{l.mapeamento_json?.qtd_pecas} | Val:{l.mapeamento_json?.data_validade}
+                        EAN:{l.mapeamento_json?.ean || 0} | Cód:{l.mapeamento_json?.codigo_produto || 0} | Peso:{l.mapeamento_json?.peso_liquido || 0} | Pçs:{l.mapeamento_json?.qtd_pecas || 0} | Prod:{l.mapeamento_json?.data_producao || 0} | Val:{l.mapeamento_json?.data_validade || 0} | NF:{l.mapeamento_json?.documento_origem || 0}{l.mapeamento_json?.lote ? ` | Lote:${l.mapeamento_json.lote}` : ''}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         {podeEscrever && (
@@ -1940,32 +1950,36 @@ export function Compras() {
                   <input type="number" className="form-input" value={layForm.col_cod} onChange={(e) => setLayForm((p) => ({ ...p, col_cod: e.target.value }))} />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Col. Descrição</label>
-                  <input type="number" className="form-input" value={layForm.col_desc} onChange={(e) => setLayForm((p) => ({ ...p, col_desc: e.target.value }))} />
+                  <label className="form-label">Col. Descrição (0 = não usa)</label>
+                  <input type="number" min="0" className="form-input" value={layForm.col_desc} onChange={(e) => setLayForm((p) => ({ ...p, col_desc: e.target.value }))} />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Col. Peso Líquido</label>
-                  <input type="number" className="form-input" value={layForm.col_peso} onChange={(e) => setLayForm((p) => ({ ...p, col_peso: e.target.value }))} />
+                  <input type="number" min="0" className="form-input" value={layForm.col_peso} onChange={(e) => setLayForm((p) => ({ ...p, col_peso: e.target.value }))} />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Col. Qtd Peças</label>
-                  <input type="number" className="form-input" value={layForm.col_pecas} onChange={(e) => setLayForm((p) => ({ ...p, col_pecas: e.target.value }))} />
+                  <input type="number" min="0" className="form-input" value={layForm.col_pecas} onChange={(e) => setLayForm((p) => ({ ...p, col_pecas: e.target.value }))} />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Col. Data Produção</label>
-                  <input type="number" className="form-input" value={layForm.col_prod} onChange={(e) => setLayForm((p) => ({ ...p, col_prod: e.target.value }))} />
+                  <input type="number" min="0" className="form-input" value={layForm.col_prod} onChange={(e) => setLayForm((p) => ({ ...p, col_prod: e.target.value }))} />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Col. Data Validade</label>
-                  <input type="number" className="form-input" value={layForm.col_val} onChange={(e) => setLayForm((p) => ({ ...p, col_val: e.target.value }))} />
+                  <input type="number" min="0" className="form-input" value={layForm.col_val} onChange={(e) => setLayForm((p) => ({ ...p, col_val: e.target.value }))} />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Col. Romaneio</label>
-                  <input type="number" className="form-input" value={layForm.col_romaneio} onChange={(e) => setLayForm((p) => ({ ...p, col_romaneio: e.target.value }))} />
+                  <label className="form-label">Col. Romaneio (0 = não usa)</label>
+                  <input type="number" min="0" className="form-input" value={layForm.col_romaneio} onChange={(e) => setLayForm((p) => ({ ...p, col_romaneio: e.target.value }))} />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Col. Carga / NF</label>
-                  <input type="number" className="form-input" value={layForm.col_doc} onChange={(e) => setLayForm((p) => ({ ...p, col_doc: e.target.value }))} />
+                  <input type="number" min="0" className="form-input" value={layForm.col_doc} onChange={(e) => setLayForm((p) => ({ ...p, col_doc: e.target.value }))} />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">Col. Lote (0 = auto)</label>
+                  <input type="number" min="0" className="form-input" value={layForm.col_lote} onChange={(e) => setLayForm((p) => ({ ...p, col_lote: e.target.value }))} />
                 </div>
               </div>
               <label className="flex items-center gap-8 text-xs cursor-pointer">

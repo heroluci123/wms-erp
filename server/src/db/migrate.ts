@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { DbConnection } from './client.js'
 import {
   tenants,
@@ -2093,7 +2093,7 @@ export async function runMigrationsAndSeed(conn: DbConnection): Promise<SeedDefa
     .update(SCHEMA_SQL)
     .update('\n--POST--\n')
     .update(POST_MIGRATIONS_SQL)
-    .update('\n--SEED-V1--')
+    .update('\n--SEED-V2-LAYOUT13--')
     .digest('hex')
     .slice(0, 24)
 
@@ -2351,10 +2351,10 @@ export async function runMigrationsAndSeed(conn: DbConnection): Promise<SeedDefa
   }
 
   const existingLayoutsTxt = await db
-    .select({ id: layoutsImportacaoTxt.id })
+    .select({ id: layoutsImportacaoTxt.id, nome: layoutsImportacaoTxt.nome })
     .from(layoutsImportacaoTxt)
-    .where(eq(layoutsImportacaoTxt.tenantId, tenantId))
-    .limit(1)
+    .where(and(eq(layoutsImportacaoTxt.tenantId, tenantId), eq(layoutsImportacaoTxt.ativo, 1)))
+
   if (existingLayoutsTxt.length === 0) {
     await db.insert(layoutsImportacaoTxt).values({
       id: uuidv7(),
@@ -2377,6 +2377,37 @@ export async function runMigrationsAndSeed(conn: DbConnection): Promise<SeedDefa
         data_producao: 8,
         data_validade: 9,
         documento_origem: 10,
+      },
+      ativo: 1,
+    })
+  }
+
+  const temLayout13Col = existingLayoutsTxt.some(
+    (l) => /13\s*colunas/i.test(l.nome || '') || /agua\s*santa|água\s*santa/i.test(l.nome || ''),
+  )
+  if (!temLayout13Col) {
+    await db.insert(layoutsImportacaoTxt).values({
+      id: uuidv7(),
+      tenantId,
+      fornecedorId: null,
+      nome: 'Paula & Ribeiro / Água Santa (13 colunas ;)',
+      tipoArquivo: 'DELIMITADO',
+      delimitador: ';',
+      saltarLinhas: 0,
+      formatoData: 'DDMMYYYY',
+      decimalPonto: 0,
+      mapeamentoJson: {
+        origem_texto: 1,
+        ean: 2,
+        codigo_produto: 3,
+        descricao_produto: 0,
+        data_producao: 5,
+        data_validade: 8,
+        documento_origem: 10,
+        qtd_pecas: 11,
+        peso_liquido: 12,
+        lote: 13,
+        romaneio_origem: 0,
       },
       ativo: 1,
     })
