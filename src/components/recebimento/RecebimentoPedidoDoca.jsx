@@ -35,6 +35,7 @@ import { RelatorioRecebimentoPrint } from '../shared/RelatorioRecebimentoPrint.j
 import { ConfigEstacaoModal } from '../shared/ConfigEstacaoModal.jsx'
 import { conectarBalancaSerial, isWebSerialSupported } from '../../utils/balancaSerial.js'
 import { lerConfigEstacao } from '../../utils/estacaoConfig.js'
+import { feedbackSom } from '../../utils/feedbackSom.js'
 import { fmtDataBR, fmtKg2, hojeIsoLocal, validarPesagemTara } from '../../utils/rastreabilidade.js'
 
 const fmtKg = (v) =>
@@ -118,7 +119,9 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   const [bipandoTxt, setBipandoTxt] = useState(false)
   const bipandoTxtRef = useRef(false)
   const [preCaixasFornecedor, setPreCaixasFornecedor] = useState([])
+  const [ultimoBipadoTxt, setUltimoBipadoTxt] = useState(null)
   const scanTxtRef = useRef(null)
+  const reloadTxtTimerRef = useRef(null)
 
   // Cadastro Direto por EAN físico da etiqueta
   const [scanDireto, setScanDireto] = useState('')
@@ -186,6 +189,7 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
     carregarLista()
     return () => {
       balancaConnRef.current?.disconnect?.()
+      if (reloadTxtTimerRef.current) clearTimeout(reloadTxtTimerRef.current)
     }
   }, [carregarLista])
 
@@ -235,6 +239,10 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
     setSubModoBipagem(temTxt ? 'TXT' : 'DIRETO')
     setScanDireto('')
     setEanDiretoConfirmado('')
+    setUltimoBipadoTxt(null)
+    if (temTxt) {
+      setTimeout(() => scanTxtRef.current?.focus(), 80)
+    }
   }
 
   // Ordenação automática: Pendentes no topo -> Concluídos (dentro de >= 100% - tolPct) descem para baixo!
@@ -442,13 +450,13 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
     }
   }, [modoDoca, autoGravarEstavel, balancaStatus, balancaEstavel, balancaPeso, salvandoCaixa, handleGravarCaixaPesada])
 
-  const handleBiparModoTxt = async (e) => {
-    e?.preventDefault()
-    if (bipandoTxtRef.current) return
-    const cod = String(scanTxt || '').trim()
+  const executarBipagemTxt = async (eanRaw) => {
+    if (bipandoTxtRef.current || !pcDetalhe) return
+    const cod = String(eanRaw || '').trim()
     if (!cod) return
     if (txtDisponiveisFornecedor <= 0) {
       setScanTxt('')
+      feedbackSom.erro()
       return toastError(
         'Sem TXT pré-importado',
         `Este fornecedor (${pcDetalhe.fornecedor_nome}) não possui etiquetas TXT pendentes no banco. Use Cadastro Direto (EAN Físico), Pesagem Manual ou importe os arquivos TXT em Compras.`,
@@ -464,19 +472,63 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
         endereco: enderecoDoca || 'REC',
       })
       const cx = res.caixa
+      const pesoBipado = Number(cx.peso_kg || 0)
+      feedbackSom.sucesso()
+
+      // Atualização otimista imediata da barra de progresso e listas (antes mesmo do reload completo)
+      setPcDetalhe((prev) => {
+        if (!prev) return prev
+        const itensAtualizados = (prev.itens || []).map((it) =>
+          it.produto_id === cx.produto_id
+            ? { ...it, qtd_kg_recebida: Number((Number(it.qtd_kg_recebida || 0) + pesoBipado).toFixed(3)) }
+            : it,
+        )
+        const jaExiste = (prev.caixas_bipadas || []).some((c) => c.id === cx.id)
+        const caixasAtualizadas = jaExiste ? prev.caixas_bipadas : [cx, ...(prev.caixas_bipadas || [])]
+        return { ...prev, itens: itensAtualizados, caixas_bipadas: caixasAtualizadas }
+      })
+      setPreCaixasFornecedor((prev) =>
+        prev.filter((p) => {
+          const a = String(p.ean_caixa || '').replace(/^0+/, '')
+          const b = String(cx.ean_caixa || cod).replace(/^0+/, '')
+          return a !== b
+        }),
+      )
+      setTxtDisponiveisFornecedor((prev) => Math.max(0, Number(prev || 0) - 1))
+      setUltimoBipadoTxt({
+        produto_id: cx.produto_id,
+        produto_codigo: cx.produto_codigo,
+        produto_descricao: cx.produto_descricao,
+        ean_caixa: cx.ean_caixa,
+        peso_kg: pesoBipado,
+        qtd_pecas: cx.qtd_pecas,
+        lote: cx.lote,
+      })
+
       toastSuccess(
-        'Caixa TXT Bipado ✅',
-        `${cx.produto_descricao} • ${fmtKg2(cx.peso_kg)}${cx.qtd_pecas ? ` (${cx.qtd_pecas} pç)` : ''}`,
+        'Caixa TXT Bipada ✅',
+        `${cx.produto_descricao} • ${fmtKg2(pesoBipado)}${cx.qtd_pecas ? ` (${cx.qtd_pecas} pç)` : ''}`,
       )
       setScanTxt('')
-      await recarregarPcAberto(pcDetalhe.id)
+      const pcIdAtual = pcDetalhe.id
+      if (reloadTxtTimerRef.current) clearTimeout(reloadTxtTimerRef.current)
+      reloadTxtTimerRef.current = setTimeout(() => {
+        recarregarPcAberto(pcIdAtual)
+      }, 650)
     } catch (err) {
+      feedbackSom.erro()
       toastError('Erro na bipagem TXT', err.message)
+      setScanTxt('')
     } finally {
       bipandoTxtRef.current = false
       setBipandoTxt(false)
-      setTimeout(() => scanTxtRef.current?.focus(), 60)
+      setTimeout(() => scanTxtRef.current?.focus(), 20)
     }
+  }
+
+  const handleBiparModoTxt = async (e) => {
+    e?.preventDefault()
+    await executarBipagemTxt(scanTxt)
   }
 
   const handleConfirmarEanDireto = (e) => {
@@ -690,7 +742,14 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                         <span className="text-muted">Pedido: <strong>{fmtKg(sol)}</strong> ({pct}%)</span>
                       </div>
                       <div style={{ height: 8, background: 'var(--bg-1)', borderRadius: 99, overflow: 'hidden', border: '1px solid var(--border)' }}>
-                        <div style={{ width: `${pct}%`, height: '100%', background: pct >= 100 - tolPct ? 'var(--success)' : 'var(--primary)', transition: 'width 0.2s' }} />
+                        <div
+                          style={{
+                            width: `${pct}%`,
+                            height: '100%',
+                            background: pct >= 100 - tolPct ? '#22c55e' : 'linear-gradient(90deg, #3b82f6, #06b6d4)',
+                            transition: 'width 0.25s ease',
+                          }}
+                        />
                       </div>
                     </div>
 
@@ -717,6 +776,7 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   const solTotal = itensOrdenados.reduce((s, i) => s + i.sol, 0)
   const recTotal = itensOrdenados.reduce((s, i) => s + i.rec, 0)
   const pctTotal = solTotal > 0 ? Math.min(100, Number(((recTotal / solTotal) * 100).toFixed(1))) : 0
+  const modoTxtLivre = modoDoca === 'BIPAGEM' && subModoBipagem === 'TXT'
 
   return (
     <div className="flex flex-col gap-12">
@@ -753,6 +813,16 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
           <div className="text-xs text-muted mt-4">
             Total: <strong>{fmtKg(solTotal)}</strong> • Recebido: <strong className="text-cyan">{fmtKg(recTotal)}</strong> ({pctTotal}%) •{' '}
             Tol.: <strong>±{tolPct}%</strong> • Temp.: <strong>{exigirTemp ? 'Obrigatória' : 'Recomendada'}</strong>
+          </div>
+          <div style={{ height: 6, background: 'var(--bg-0)', borderRadius: 99, overflow: 'hidden', marginTop: 6, border: '1px solid rgba(148,163,184,0.18)' }}>
+            <div
+              style={{
+                width: `${pctTotal}%`,
+                height: '100%',
+                background: pctTotal >= 100 - tolPct ? 'linear-gradient(90deg, #16a34a, #22c55e)' : 'linear-gradient(90deg, #3b82f6, #06b6d4)',
+                transition: 'width 0.25s ease',
+              }}
+            />
           </div>
         </div>
 
@@ -831,35 +901,46 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
           <div className="card" style={{ padding: '12px 14px' }}>
             <div className="flex justify-between items-center flex-wrap gap-6 mb-8">
               <h3 className="text-xs font-bold uppercase text-muted m-0">
-                Itens do Pedido ({itensOrdenados.length}) — Clique p/ pesar &amp; informe °C
+                {modoTxtLivre
+                  ? `Itens do Pedido (${itensOrdenados.length}) — Bipagem TXT livre (qualquer ordem)`
+                  : `Itens do Pedido (${itensOrdenados.length}) — Clique p/ pesar & informe °C`}
               </h3>
               <span className="text-xs text-muted">Concluídos descem p/ baixo</span>
             </div>
 
             <div className="flex flex-col gap-8" style={{ maxHeight: 'calc(100vh - 300px)', overflowY: 'auto', paddingRight: 2 }}>
               {itensOrdenados.map((it) => {
-                const ativo = itemAtivo?.id === it.id
+                const ativo = !modoTxtLivre && itemAtivo?.id === it.id
+                const recemBipado = modoTxtLivre && ultimoBipadoTxt?.produto_id === it.produto_id
                 const faltaTemp = exigirTemp && it.rec > 0 && it.temperatura_c == null
                 return (
                   <div
                     key={it.id}
-                    onClick={() => setItemAtivoId(it.id)}
+                    onClick={() => {
+                      if (!modoTxtLivre) setItemAtivoId(it.id)
+                    }}
                     style={{
                       padding: '10px 12px',
                       borderRadius: 10,
-                      cursor: 'pointer',
+                      cursor: modoTxtLivre ? 'default' : 'pointer',
                       border: `1.5px solid ${
-                        ativo
-                          ? 'var(--primary)'
-                          : it.concluido
-                            ? 'rgba(34,197,94,0.45)'
-                            : 'var(--border)'
+                        recemBipado
+                          ? '#06b6d4'
+                          : ativo
+                            ? '#3b82f6'
+                            : it.concluido
+                              ? 'rgba(34,197,94,0.45)'
+                              : it.rec > 0
+                                ? 'rgba(59,130,246,0.45)'
+                                : 'var(--border)'
                       }`,
-                      background: it.concluido
-                        ? 'rgba(34,197,94,0.10)'
-                        : ativo
-                          ? 'rgba(56,189,248,0.08)'
-                          : 'var(--bg-1)',
+                      background: recemBipado
+                        ? 'rgba(6,182,212,0.12)'
+                        : it.concluido
+                          ? 'rgba(34,197,94,0.10)'
+                          : ativo
+                            ? 'rgba(56,189,248,0.08)'
+                            : 'var(--bg-1)',
                       transition: 'all 0.15s',
                     }}
                   >
@@ -873,20 +954,60 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                               <Check size={11} /> Concluído ({it.pct}%)
                             </span>
                           ) : (
-                            <span className="badge badge--warning">Falta {fmtKg(it.faltaKg)}</span>
+                            <>
+                              {it.rec > 0 && (
+                                <span
+                                  className="badge"
+                                  style={{
+                                    background: 'rgba(59,130,246,0.18)',
+                                    color: '#60a5fa',
+                                    border: '1px solid rgba(59,130,246,0.4)',
+                                  }}
+                                >
+                                  {it.pct}%
+                                </span>
+                              )}
+                              <span className="badge badge--warning">Falta {fmtKg(it.faltaKg)}</span>
+                            </>
                           )}
                           {ativo && <span className="badge badge--info">Selecionado</span>}
+                          {recemBipado && (
+                            <span
+                              className="badge"
+                              style={{
+                                background: 'rgba(6,182,212,0.2)',
+                                color: '#22d3ee',
+                                border: '1px solid rgba(6,182,212,0.45)',
+                              }}
+                            >
+                              Último bipado
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-muted mt-4">
                           Pedido: <strong>{fmtKg(it.sol)}</strong> • Recebido: <strong className="text-cyan">{fmtKg(it.rec)}</strong> ({it.qtdCaixas} cx)
                         </div>
-                        <div style={{ height: 6, background: 'var(--bg-2)', borderRadius: 99, overflow: 'hidden', marginTop: 6 }}>
+                        <div
+                          style={{
+                            height: 7,
+                            background: 'var(--bg-0)',
+                            borderRadius: 99,
+                            overflow: 'hidden',
+                            marginTop: 6,
+                            border: '1px solid rgba(148,163,184,0.16)',
+                          }}
+                        >
                           <div
                             style={{
                               width: `${it.pct}%`,
                               height: '100%',
-                              background: it.concluido ? '#22c55e' : 'var(--primary)',
-                              transition: 'width 0.25s',
+                              background: it.concluido
+                                ? 'linear-gradient(90deg, #16a34a, #22c55e)'
+                                : it.rec > 0
+                                  ? 'linear-gradient(90deg, #3b82f6, #06b6d4)'
+                                  : 'transparent',
+                              borderRadius: 99,
+                              transition: 'width 0.25s ease',
                             }}
                           />
                         </div>
@@ -1172,8 +1293,9 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                       </div>
                     ) : (
                       <div className="p-10 rounded text-xs" style={{ background: 'rgba(6,182,212,0.1)', border: '1px solid rgba(6,182,212,0.35)' }}>
-                        <strong className="text-cyan">Banco Universal TXT Ativo ({pcDetalhe.fornecedor_nome}):</strong>{' '}
-                        <strong>{txtDisponiveisFornecedor}</strong> caixa(s) disponíveis no pool do fornecedor.
+                        <strong className="text-cyan">Bipagem Livre (.TXT) — Não precisa selecionar item!</strong>{' '}
+                        Bipe todas as caixas em qualquer ordem: o sistema identifica o produto automaticamente e vai contabilizando na hora.{' '}
+                        (<strong>{txtDisponiveisFornecedor}</strong> caixa(s) pendente(s) no pool de {pcDetalhe.fornecedor_nome}.)
                       </div>
                     )}
 
@@ -1181,20 +1303,46 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                       <input
                         ref={scanTxtRef}
                         type="text"
+                        autoFocus
                         className="form-input form-input--scanner"
                         style={{ flex: 1 }}
-                        placeholder="Bipe o código de barras da caixa (TXT) e pressione Enter..."
+                        placeholder="Bipe qualquer caixa do pedido fora de ordem e pressione Enter..."
                         value={scanTxt}
                         onChange={(e) => setScanTxt(e.target.value)}
-                        disabled={bipandoTxt}
                       />
-                      <button type="submit" className="btn btn--primary" disabled={bipandoTxt}>
-                        <Barcode size={16} /> {bipandoTxt ? 'Validando...' : 'Bipar Caixa'}
+                      <button type="submit" className="btn btn--primary" disabled={bipandoTxt || !scanTxt.trim()}>
+                        <Barcode size={16} /> {bipandoTxt ? 'Bipando...' : 'Bipar Caixa'}
                       </button>
                     </form>
 
+                    {ultimoBipadoTxt && (
+                      <div
+                        className="p-10 rounded flex justify-between items-center flex-wrap gap-8 text-xs"
+                        style={{ background: 'rgba(34,197,94,0.12)', border: '1px solid rgba(34,197,94,0.4)', color: '#bbf7d0' }}
+                      >
+                        <div className="flex items-center gap-8">
+                          <CheckCircle2 size={16} color="#4ade80" className="shrink-0" />
+                          <span>
+                            <strong>Última bipada:</strong> {ultimoBipadoTxt.produto_codigo} — {ultimoBipadoTxt.produto_descricao} •{' '}
+                            <strong>{fmtKg2(ultimoBipadoTxt.peso_kg)}</strong>
+                            {ultimoBipadoTxt.qtd_pecas ? ` (${ultimoBipadoTxt.qtd_pecas} pç)` : ''} • EAN{' '}
+                            <span className="font-mono">{ultimoBipadoTxt.ean_caixa}</span>
+                          </span>
+                        </div>
+                        {(() => {
+                          const itMatch = itensOrdenados.find((x) => x.produto_id === ultimoBipadoTxt.produto_id)
+                          if (!itMatch) return null
+                          return (
+                            <span className="font-mono font-bold" style={{ color: itMatch.concluido ? '#4ade80' : '#38bdf8' }}>
+                              {fmtKg(itMatch.rec)} / {fmtKg(itMatch.sol)} ({itMatch.pct}%)
+                            </span>
+                          )
+                        })()}
+                      </div>
+                    )}
+
                     {preCaixasFornecedor.length > 0 && (
-                      <div className="table-wrap" style={{ maxHeight: 210, overflowY: 'auto' }}>
+                      <div className="table-wrap" style={{ maxHeight: 220, overflowY: 'auto' }}>
                         <table className="table">
                           <thead>
                             <tr>
@@ -1203,16 +1351,28 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                               <th style={{ textAlign: 'right' }}>Peso Líq.</th>
                               <th style={{ textAlign: 'right' }}>Peças</th>
                               <th>Lote / Validade</th>
+                              <th style={{ textAlign: 'right' }}>Ação</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {preCaixasFornecedor.slice(0, 60).map((cx) => (
+                            {preCaixasFornecedor.slice(0, 80).map((cx) => (
                               <tr key={cx.id}>
                                 <td className="font-mono text-cyan font-bold">{cx.ean_caixa}</td>
                                 <td className="text-sm">{cx.produto_codigo} — {cx.produto_descricao}</td>
                                 <td style={{ textAlign: 'right' }} className="font-mono font-bold">{fmtKg(cx.peso_liquido_kg)}</td>
                                 <td style={{ textAlign: 'right' }}>{cx.qtd_pecas ?? '-'}</td>
                                 <td className="text-xs font-mono">{cx.lote || '-'} • {fmtDataBR(cx.validade)}</td>
+                                <td style={{ textAlign: 'right' }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn--ghost btn--sm text-cyan"
+                                    disabled={bipandoTxt}
+                                    onClick={() => executarBipagemTxt(cx.ean_caixa)}
+                                    title="Confirmar recebimento desta caixa (caso etiqueta física esteja ilegível)"
+                                  >
+                                    <Barcode size={13} /> Bipar
+                                  </button>
+                                </td>
                               </tr>
                             ))}
                           </tbody>
