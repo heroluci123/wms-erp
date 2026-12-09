@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { DbConnection } from '../../db/client.js'
 import {
+  caixasHistorico,
   centrosCusto,
   empresas,
   estoqueCaixas,
@@ -14,6 +15,7 @@ import {
   insumosColetas,
   insumosEstoque,
   layoutsImportacaoTxt,
+  movimentacoesLog,
   paletes,
   pedidosCompra,
   pedidosCompraItens,
@@ -1399,6 +1401,440 @@ export function registerNfeTxtRoutes(app: FastifyInstance, conn: DbConnection): 
       })
 
       return reply.code(201).send({ success: true, caixa: out })
+    },
+  )
+
+  app.post(
+    '/api/recebimento/bipar-pre-caixas-lote',
+    { preHandler: requirePermission('recebimento') },
+    async (req) => {
+      const ctx = req.authCtx!
+      const body = (req.body || {}) as {
+        eans?: string[]
+        pedido_compra_id?: string | null
+        recebimento_id?: string | null
+        palete_id?: string | null
+        endereco?: string
+        forcar_produto_extra?: boolean
+      }
+
+      const rawEans = Array.isArray(body.eans) ? body.eans : []
+      const seenNorm = new Set<string>()
+      const eansEntrada: Array<{ orig: string; semZero: string }> = []
+      for (const raw of rawEans) {
+        const orig = String(raw || '').trim()
+        if (!orig) continue
+        const semZero = orig.replace(/^0+/, '') || orig
+        if (seenNorm.has(semZero)) continue
+        seenNorm.add(semZero)
+        eansEntrada.push({ orig, semZero })
+        if (eansEntrada.length >= 200) break
+      }
+
+      if (eansEntrada.length === 0) {
+        throw new HttpError(400, 'Informe ao menos 1 código de barras para bipagem em lote.')
+      }
+
+      const pcId = body.pedido_compra_id
+        ? parseUuidOrBadRequest(body.pedido_compra_id, 'pedido_compra_id')
+        : null
+      const recIdBody = body.recebimento_id
+        ? parseUuidOrBadRequest(body.recebimento_id, 'recebimento_id')
+        : null
+      const paleteId = body.palete_id ? parseUuidOrBadRequest(body.palete_id, 'palete_id') : null
+      let endEfetivo = String(body.endereco || 'REC').trim().toUpperCase() || 'REC'
+
+      const eansOrig = eansEntrada.map((e) => e.orig)
+      const eansSemZero = eansEntrada.map((e) => e.semZero)
+      const ltrimPreMatch = sql.join(
+        eansSemZero.map((v) => sql`${v}`),
+        sql`, `,
+      )
+
+      const resultado = await conn.db.transaction(async (tx) => {
+        const [pcList, pcItensAll, recsExistentes, palList, features] = await Promise.all([
+          pcId
+            ? tx
+                .select()
+                .from(pedidosCompra)
+                .where(and(eq(pedidosCompra.id, pcId), eq(pedidosCompra.tenantId, ctx.tenantId)))
+                .limit(1)
+            : Promise.resolve([]),
+          pcId
+            ? tx.select().from(pedidosCompraItens).where(eq(pedidosCompraItens.pedidoCompraId, pcId))
+            : Promise.resolve([]),
+          pcId
+            ? tx
+                .select({ id: recebimentos.id })
+                .from(recebimentos)
+                .where(and(eq(recebimentos.pedidoCompraId, pcId), eq(recebimentos.tenantId, ctx.tenantId)))
+                .limit(1)
+            : Promise.resolve([]),
+          paleteId
+            ? tx.select().from(paletes).where(eq(paletes.id, paleteId)).limit(1)
+            : Promise.resolve([]),
+          lerTenantFeatures(tx, ctx.tenantId),
+        ])
+
+        const pcRow = pcList[0] || null
+        if (pcId && !pcRow) {
+          throw new HttpError(404, 'Pedido de Compra não encontrado.')
+        }
+        if (pcRow && !['APROVADO', 'PARCIAL'].includes(pcRow.status)) {
+          throw new HttpError(400, `Pedido ${pcRow.codigo} está "${pcRow.status}" e não aceita recebimento.`)
+        }
+        if (paleteId) {
+          const pal = palList[0]
+          if (!pal) throw new HttpError(404, 'Palete selecionado não encontrado.')
+          if (!body.endereco) endEfetivo = pal.enderecoAtual || 'REC'
+        }
+
+        await assertEnderecosNaoBloqueados(tx, ctx.tenantId, ctx.filialId, [endEfetivo])
+
+        const condsPre = [
+          eq(recebimentoPreCaixas.tenantId, ctx.tenantId),
+          sql`(${inArray(recebimentoPreCaixas.eanCaixa, eansOrig)} OR LTRIM(${recebimentoPreCaixas.eanCaixa}, '0') IN (${ltrimPreMatch}))`,
+        ]
+        if (pcRow) {
+          condsPre.push(
+            or(
+              eq(recebimentoPreCaixas.pedidoCompraId, pcRow.id),
+              ...(pcRow.fornecedorId
+                ? [and(isNull(recebimentoPreCaixas.pedidoCompraId), eq(recebimentoPreCaixas.fornecedorId, pcRow.fornecedorId))]
+                : []),
+            )!,
+          )
+        } else if (recIdBody) {
+          condsPre.push(eq(recebimentoPreCaixas.recebimentoId, recIdBody))
+        }
+
+        const [preRows, dupRows, fornList] = await Promise.all([
+          tx
+            .select()
+            .from(recebimentoPreCaixas)
+            .where(and(...condsPre)),
+          tx
+            .select({ ean: estoqueCaixas.eanCaixa })
+            .from(estoqueCaixas)
+            .where(
+              and(
+                eq(estoqueCaixas.tenantId, ctx.tenantId),
+                sql`(${inArray(estoqueCaixas.eanCaixa, eansOrig)} OR LTRIM(${estoqueCaixas.eanCaixa}, '0') IN (${ltrimPreMatch}))`,
+              ),
+            ),
+          pcRow?.fornecedorId
+            ? tx
+                .select({ sif: fornecedores.registroSanitarioSif })
+                .from(fornecedores)
+                .where(eq(fornecedores.id, pcRow.fornecedorId))
+                .limit(1)
+            : Promise.resolve([]),
+        ])
+
+        const preBySemZero = new Map<string, (typeof preRows)[number]>()
+        for (const p of preRows) {
+          const norm = p.eanCaixa.replace(/^0+/, '') || p.eanCaixa
+          const atual = preBySemZero.get(norm)
+          // Prioriza registros PENDENTE sobre BIPADA se houver mais de um
+          if (!atual || (atual.status !== 'PENDENTE' && p.status === 'PENDENTE')) {
+            preBySemZero.set(norm, p)
+          }
+        }
+
+        const dupSemZero = new Set(dupRows.map((d) => d.ean.replace(/^0+/, '') || d.ean))
+        const prodIds = [...new Set(preRows.map((p) => p.produtoId).filter(Boolean) as string[])]
+        const prodsList =
+          prodIds.length > 0
+            ? await tx
+                .select({
+                  id: produtos.id,
+                  codigo: produtos.codigo,
+                  descricao: produtos.descricao,
+                  registroDipoa: produtos.registroDipoa,
+                })
+                .from(produtos)
+                .where(inArray(produtos.id, prodIds))
+            : []
+        const prodMap = new Map(prodsList.map((p) => [p.id, p]))
+
+        // Custo/rateio pré-computado por item do Pedido de Compra
+        const pcItemPorProdId = new Map<string, (typeof pcItensAll)[number]>()
+        const extrasPc = pcRow ? toNum(pcRow.freteValor, 0) + toNum(pcRow.despesasValor, 0) : 0
+        const kgTotalPc = pcItensAll.reduce((s, i) => s + toNum(i.qtdKgSolicitada, 0), 0)
+        const rateioPc = kgTotalPc > 0 ? extrasPc / kgTotalPc : 0
+        for (const it of pcItensAll) {
+          pcItemPorProdId.set(it.produtoId, it)
+        }
+
+        const sifPadraoPc = fornList[0]?.sif || ''
+        const extrasFornIds = [
+          ...new Set(
+            preRows
+              .map((p) => p.fornecedorId)
+              .filter((fid): fid is string => Boolean(fid) && fid !== pcRow?.fornecedorId),
+          ),
+        ]
+        const sifsMap = new Map<string, string>()
+        if (pcRow?.fornecedorId) sifsMap.set(pcRow.fornecedorId, sifPadraoPc)
+        if (extrasFornIds.length > 0) {
+          const fs = await tx
+            .select({ id: fornecedores.id, sif: fornecedores.registroSanitarioSif })
+            .from(fornecedores)
+            .where(inArray(fornecedores.id, extrasFornIds))
+          for (const f of fs) sifsMap.set(f.id, f.sif || '')
+        }
+
+        let recIdPc = recIdBody || recsExistentes[0]?.id || null
+        const now = new Date()
+
+        const erros: Array<{ ean: string; code: string; error: string }> = []
+        const caixasParaInserir: Array<typeof estoqueCaixas.$inferInsert> = []
+        const historicosParaInserir: Array<typeof caixasHistorico.$inferInsert> = []
+        const movsParaInserir: Array<typeof movimentacoesLog.$inferInsert> = []
+        const preUpdates: Array<{
+          id: string
+          caixaId: string
+          pcIdEfetivo: string | null
+          recIdEfetivo: string | null
+          custoKg: number
+        }> = []
+        const pesoPorPcItemId = new Map<string, number>()
+        const caixasRetorno: Array<Record<string, unknown>> = []
+
+        for (const item of eansEntrada) {
+          const pre = preBySemZero.get(item.semZero)
+          if (!pre) {
+            erros.push({
+              ean: item.orig,
+              code: 'NAO_ENCONTRADA',
+              error: `Etiqueta "${item.orig}" não encontrada no banco de arquivos TXT pré-importados deste fornecedor.`,
+            })
+            continue
+          }
+          if (pre.status === 'BIPADA' || dupSemZero.has(item.semZero)) {
+            erros.push({
+              ean: pre.eanCaixa,
+              code: 'DUPLICADA',
+              error: `A caixa ${pre.eanCaixa} já foi bipada e lançada no estoque!`,
+            })
+            continue
+          }
+          if (!pre.produtoId) {
+            erros.push({
+              ean: pre.eanCaixa,
+              code: 'SEM_DEPARA',
+              error: `A caixa ${pre.eanCaixa} (cód. fornecedor "${pre.codigoProdutoFornecedor}") ainda não possui De-Para vinculado a um produto interno.`,
+            })
+            continue
+          }
+          if (Boolean(features.trava_recebimento_sem_pc) && !pre.pedidoCompraId && !pcRow) {
+            erros.push({
+              ean: pre.eanCaixa,
+              code: 'SEM_PC',
+              error: 'Selecione um Pedido de Compra liberado antes de bipar caixas na doca.',
+            })
+            continue
+          }
+
+          const pcIdEfetivo = pcRow?.id || pre.pedidoCompraId || null
+          let pcItemMatchId: string | null = null
+          let custoPcFallback = 0
+          if (pcRow) {
+            const pcItem = pcItemPorProdId.get(pre.produtoId)
+            if (pcItem) {
+              pcItemMatchId = pcItem.id
+              const basePreco = toNum(pcItem.precoUnitarioKg, 0)
+              custoPcFallback = basePreco > 0 ? Number((basePreco + rateioPc).toFixed(4)) : 0
+            } else if (!body.forcar_produto_extra) {
+              erros.push({
+                ean: pre.eanCaixa,
+                code: 'FORA_DO_PEDIDO',
+                error: `O produto da caixa ${pre.eanCaixa} (${pre.descricaoProdutoFornecedor || pre.codigoProdutoFornecedor}) não consta no Pedido de Compra ${pcRow.codigo}.`,
+              })
+              continue
+            }
+          }
+
+          if (pcRow && !recIdPc) {
+            recIdPc = uuidv7()
+            const recCod = await gerarCodigoDocumento(tx, ctx.tenantId, 'RECEBIMENTO', 'REC', 4)
+            await tx.insert(recebimentos).values({
+              id: recIdPc,
+              tenantId: ctx.tenantId,
+              filialId: ctx.filialId,
+              codigo: recCod,
+              pedidoCompraId: pcRow.id,
+              fornecedorId: pcRow.fornecedorId,
+              statusValidacao: 'AGUARDANDO_BIPAGEM',
+            })
+          }
+
+          const recIdEfetivo = recIdPc || pre.recebimentoId || null
+          const pesoLiq = toNum(pre.pesoLiquidoKg, 0)
+          const taraKg = toNum(pre.taraKg, 0)
+          const pesoBruto =
+            pre.pesoBrutoKg != null
+              ? toNum(pre.pesoBrutoKg, pesoLiq + taraKg)
+              : Number((pesoLiq + taraKg).toFixed(3))
+          const custoPre = toNum(pre.custoUnitarioKg, 0)
+          const custoKg =
+            !pre.recebimentoId && custoPcFallback > 0
+              ? custoPcFallback
+              : custoPre > 0
+                ? custoPre
+                : custoPcFallback
+
+          const caixaId = uuidv7()
+          const sifOrigem = sifsMap.get(pre.fornecedorId || pcRow?.fornecedorId || '') || sifPadraoPc
+          const prodMeta = prodMap.get(pre.produtoId)
+
+          caixasParaInserir.push({
+            id: caixaId,
+            tenantId: ctx.tenantId,
+            filialId: ctx.filialId,
+            eanCaixa: pre.eanCaixa,
+            produtoId: pre.produtoId,
+            paleteId,
+            paleteOrigemId: paleteId,
+            fornecedorId: pre.fornecedorId,
+            recebimentoId: recIdEfetivo,
+            sifOrigem,
+            endereco: endEfetivo,
+            lote: pre.lote || '',
+            dataProducao: pre.dataProducao,
+            validade: pre.validade,
+            pesoBrutoKg: toDec(pesoBruto, 3),
+            taraKg: toDec(taraKg, 3),
+            pesoKg: toDec(pesoLiq, 3),
+            qtdPecas: pre.qtdPecas,
+            custoUnitarioKg: toDec(custoKg, 4),
+            origemTipo: 'RECEBIMENTO',
+            operadorCadastroNome: ctx.operador.nome,
+            status: 'DISPONIVEL',
+          })
+
+          historicosParaInserir.push({
+            id: uuidv7(),
+            tenantId: ctx.tenantId,
+            caixaId,
+            eanCaixa: pre.eanCaixa,
+            operacao: 'RECEBIMENTO',
+            detalhes: `Entrada via Pré-Recebimento (${pre.arquivoOrigem || 'TXT'}) em ${endEfetivo} • Lote ${pre.lote || '-'} • Líq ${pesoLiq.toFixed(2)}kg • Custo R$ ${custoKg.toFixed(2)}/kg`,
+            operadorNome: ctx.operador.nome,
+            dataHora: now,
+          })
+
+          movsParaInserir.push({
+            id: uuidv7(),
+            tenantId: ctx.tenantId,
+            filialId: ctx.filialId,
+            produtoId: pre.produtoId,
+            enderecoOrigem: 'EXTERNO',
+            enderecoDestino: endEfetivo,
+            lote: pre.lote || '',
+            qtdCaixas: '1',
+            qtdKg: toDec(pesoLiq, 3),
+            dataHora: now,
+            operadorId: ctx.operador.id,
+            operadorNome: ctx.operador.nome,
+            tipo: 'ENTRADA',
+            numPedido: null,
+            cliente: null,
+          })
+
+          preUpdates.push({
+            id: pre.id,
+            caixaId,
+            pcIdEfetivo,
+            recIdEfetivo,
+            custoKg,
+          })
+
+          if (pcItemMatchId && pcIdEfetivo) {
+            pesoPorPcItemId.set(
+              pcItemMatchId,
+              Number(((pesoPorPcItemId.get(pcItemMatchId) || 0) + pesoLiq).toFixed(3)),
+            )
+          }
+
+          dupSemZero.add(item.semZero)
+          caixasRetorno.push(
+            normalizeCaixaRow({
+              id: caixaId,
+              ean_caixa: pre.eanCaixa,
+              produto_id: pre.produtoId,
+              produto_codigo: prodMeta?.codigo || '',
+              produto_descricao: prodMeta?.descricao || pre.descricaoProdutoFornecedor || '',
+              registro_dipoa: prodMeta?.registroDipoa || '',
+              endereco: endEfetivo,
+              lote: pre.lote || '',
+              data_producao: pre.dataProducao,
+              validade: pre.validade,
+              peso_bruto_kg: pesoBruto,
+              tara_kg: taraKg,
+              peso_kg: pesoLiq,
+              qtd_pecas: pre.qtdPecas,
+              custo_unitario_kg: custoKg,
+            }),
+          )
+        }
+
+        if (caixasParaInserir.length > 0) {
+          await tx.insert(estoqueCaixas).values(caixasParaInserir)
+
+          await Promise.all([
+            tx.insert(caixasHistorico).values(historicosParaInserir),
+            tx.insert(movimentacoesLog).values(movsParaInserir),
+            ...preUpdates.map((u) =>
+              tx
+                .update(recebimentoPreCaixas)
+                .set({
+                  status: 'BIPADA',
+                  caixaEstoqueId: u.caixaId,
+                  pedidoCompraId: u.pcIdEfetivo,
+                  recebimentoId: u.recIdEfetivo,
+                  custoUnitarioKg: toDec(u.custoKg, 4),
+                  bipadaEm: now,
+                })
+                .where(eq(recebimentoPreCaixas.id, u.id)),
+            ),
+            ...Array.from(pesoPorPcItemId.entries()).map(([pcItemId, pesoTotal]) =>
+              tx
+                .update(pedidosCompraItens)
+                .set({
+                  qtdKgRecebida: sql`${pedidosCompraItens.qtdKgRecebida} + ${toDec(pesoTotal, 3)}`,
+                })
+                .where(eq(pedidosCompraItens.id, pcItemId)),
+            ),
+            ...(pcRow && pcRow.status === 'APROVADO' && pesoPorPcItemId.size > 0
+              ? [
+                  tx
+                    .update(pedidosCompra)
+                    .set({ status: 'PARCIAL', updatedAt: now })
+                    .where(and(eq(pedidosCompra.id, pcRow.id), eq(pedidosCompra.status, 'APROVADO'))),
+                ]
+              : []),
+            ...(paleteId
+              ? [
+                  tx
+                    .update(paletes)
+                    .set({ ultimoOperador: ctx.operador.nome })
+                    .where(eq(paletes.id, paleteId)),
+                ]
+              : []),
+          ])
+
+          await recalcularPosicaoEnderecos(tx, ctx.tenantId, ctx.filialId, [endEfetivo])
+        }
+
+        return {
+          processadas: caixasRetorno.length,
+          caixas: caixasRetorno,
+          erros,
+        }
+      })
+
+      return { success: true, ...resultado }
     },
   )
 

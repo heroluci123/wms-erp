@@ -144,6 +144,11 @@ export const comprasQueries = {
     return apiRequest('/api/recebimento/bipar-pre-caixa', { method: 'POST', body: payload })
   },
 
+  async biparPreCaixasLote(payload) {
+    if (!isApiEnabled()) throw new Error(msgModoApi)
+    return apiRequest('/api/recebimento/bipar-pre-caixas-lote', { method: 'POST', body: payload })
+  },
+
   async confirmarPreCaixasLote(payload) {
     if (!isApiEnabled()) throw new Error(msgModoApi)
     return apiRequest('/api/recebimento/confirmar-pre-caixas-lote', { method: 'POST', body: payload })

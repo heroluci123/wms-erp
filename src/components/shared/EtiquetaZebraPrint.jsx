@@ -1,10 +1,27 @@
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import JsBarcode from 'jsbarcode'
 import QRCode from 'qrcode'
 import { Printer, Download, X, Tag, CheckCircle2 } from 'lucide-react'
 import { fmtDataBR, fmtKg2, fmtKg3, gerarLotePorData } from '../../utils/rastreabilidade'
-import { lerConfigEstacao } from '../../utils/estacaoConfig'
+import { lerConfigEstacao, salvarConfigEstacao } from '../../utils/estacaoConfig'
 import { useAppStore } from '../../store/appStore'
+
+const TESTEIRA_PRESETS = {
+  AUTO: { label: 'Auto (100% do papel)', w: 100, h: 80, autoPage: true },
+  '100x70': { label: '100 × 70 mm', w: 100, h: 70, autoPage: false },
+  '100x80': { label: '100 × 80 mm', w: 100, h: 80, autoPage: false },
+  '100x100': { label: '100 × 100 mm', w: 100, h: 100, autoPage: false },
+  '105x75': { label: '105 × 75 mm', w: 105, h: 75, autoPage: false },
+}
+
+function resolverConfigTesteira(override = {}) {
+  const cfg = lerConfigEstacao()
+  const presetKey = override.testeiraTamanho || cfg.testeiraTamanho || 'AUTO'
+  const preset = TESTEIRA_PRESETS[presetKey] || TESTEIRA_PRESETS.AUTO
+  const escalaRaw = Number(override.testeiraEscalaPct ?? cfg.testeiraEscalaPct ?? 100)
+  const escalaPct = Number.isFinite(escalaRaw) ? Math.min(150, Math.max(90, escalaRaw)) : 100
+  return { presetKey, preset, escalaPct }
+}
 
 function gerarQrSvgHtml(texto, sizePx = 56) {
   if (!texto) return ''
@@ -215,12 +232,12 @@ function gerarBarcodeSvgHtml(ean) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     JsBarcode(svg, String(ean), {
       format: 'CODE128',
-      width: 2.1,
-      height: 36,
+      width: 2.3,
+      height: 48,
       displayValue: true,
-      fontSize: 12,
+      fontSize: 14,
       fontOptions: 'bold',
-      textMargin: 1,
+      textMargin: 2,
       margin: 2,
       background: '#ffffff',
       lineColor: '#000000',
@@ -232,75 +249,86 @@ function gerarBarcodeSvgHtml(ean) {
   }
 }
 
-export function montarHtmlEtiqueta100x70(etiquetas) {
+export function montarHtmlEtiqueta100x70(etiquetas, opcoes = {}) {
   const lista = (Array.isArray(etiquetas) ? etiquetas : [etiquetas])
     .filter(Boolean)
     .map(normalizarEtiqueta)
   if (lista.length === 0) return ''
 
+  const { preset, escalaPct } = resolverConfigTesteira(opcoes)
+  const scaleFactor = Number((escalaPct / 100).toFixed(3))
+  const pageRule = preset.autoPage
+    ? '@page { margin: 0; }'
+    : `@page { size: ${preset.w}mm ${preset.h}mm; margin: 0; }`
+  const wrapWidthCss = preset.autoPage ? '100vw' : `${preset.w}mm`
+  const wrapHeightCss = preset.autoPage ? '100vh' : `${preset.h}mm`
+  const bodyZoomRule = scaleFactor !== 1 ? `zoom: ${scaleFactor};` : ''
+
   const cardsHtml = lista.map((e) => `
-    <div class="zlabel">
-      <div class="ztop">
-        <div class="ztop-left">
-          <div class="zbrand">${escHtml(e.empresa_nome)}</div>
-          <div class="zsub">WMSphere Rastreabilidade • ${escHtml(e.origem_tipo)}</div>
+    <div class="zpage">
+      <div class="zlabel">
+        <div class="ztop">
+          <div class="ztop-left">
+            <div class="zbrand">${escHtml(e.empresa_nome)}</div>
+            <div class="zsub">WMSphere Rastreabilidade • ${escHtml(e.origem_tipo)}</div>
+          </div>
+          ${e.selo_sanitario ? `<div class="zselo-pill">${escHtml(e.selo_sanitario)}</div>` : `<div class="zselo-pill">COD. ${escHtml(e.codigo)}</div>`}
         </div>
-        ${e.selo_sanitario ? `<div class="zselo-pill">${escHtml(e.selo_sanitario)}</div>` : `<div class="zselo-pill">COD. ${escHtml(e.codigo)}</div>`}
-      </div>
 
-      ${e.especificacao ? `<div class="zespec">${escHtml(e.especificacao)}</div>` : ''}
+        ${e.especificacao ? `<div class="zespec">${escHtml(e.especificacao)}</div>` : ''}
 
-      <div class="zprod-row">
-        <div class="zprod">${escHtml(e.descricao)}</div>
-        <div class="zcod-box">
-          <span>CÓD</span>
-          <strong>${escHtml(e.codigo)}</strong>
+        <div class="zprod-row">
+          <div class="zprod">${escHtml(e.descricao)}</div>
+          <div class="zcod-box">
+            <span>CÓD</span>
+            <strong>${escHtml(e.codigo)}</strong>
+          </div>
         </div>
-      </div>
 
-      <div class="zmeta-grid">
-        <div class="zcell">
-          <span class="zlbl">DATA PRODUÇÃO</span>
-          <strong class="zval">${escHtml(fmtDataBR(e.data_producao))}</strong>
+        <div class="zmeta-grid">
+          <div class="zcell">
+            <span class="zlbl">DATA PRODUÇÃO</span>
+            <strong class="zval">${escHtml(fmtDataBR(e.data_producao))}</strong>
+          </div>
+          <div class="zcell">
+            <span class="zlbl">VALIDADE</span>
+            <strong class="zval">${escHtml(fmtDataBR(e.validade))}</strong>
+          </div>
+          <div class="zcell">
+            <span class="zlbl">LOTE / OP</span>
+            <strong class="zval zval-mono">${escHtml(e.lote_op)}</strong>
+          </div>
+          <div class="zcell" style="text-align:right">
+            <span class="zlbl">PEÇAS</span>
+            <strong class="zval zval-mono">${escHtml(e.qtd_pecas != null ? `${e.qtd_pecas} pç` : '-')}</strong>
+          </div>
         </div>
-        <div class="zcell">
-          <span class="zlbl">VALIDADE</span>
-          <strong class="zval">${escHtml(fmtDataBR(e.validade))}</strong>
-        </div>
-        <div class="zcell">
-          <span class="zlbl">LOTE / OP</span>
-          <strong class="zval zval-mono">${escHtml(e.lote_op)}</strong>
-        </div>
-        <div class="zcell" style="text-align:right">
-          <span class="zlbl">PEÇAS</span>
-          <strong class="zval zval-mono">${escHtml(e.qtd_pecas != null ? `${e.qtd_pecas} pç` : '-')}</strong>
-        </div>
-      </div>
 
-      ${e.temperatura_rotulo ? `<div class="ztemp">${escHtml(e.temperatura_rotulo)}</div>` : ''}
+        ${e.temperatura_rotulo ? `<div class="ztemp">${escHtml(e.temperatura_rotulo)}</div>` : ''}
 
-      <div class="zpeso-strip">
-        <div class="zpeso-item">
-          <span>PESO BRUTO</span>
-          <strong>${escHtml(fmtKg3(e.peso_bruto_kg))}</strong>
+        <div class="zpeso-strip">
+          <div class="zpeso-item">
+            <span>PESO BRUTO</span>
+            <strong>${escHtml(fmtKg3(e.peso_bruto_kg))}</strong>
+          </div>
+          <div class="zpeso-item">
+            <span>TARA</span>
+            <strong>${escHtml(fmtKg3(e.tara_kg))}</strong>
+          </div>
+          <div class="zpeso-item zpeso-liq">
+            <span>PESO LÍQUIDO</span>
+            <strong>${escHtml(fmtKg3(e.peso_liquido_kg))}</strong>
+          </div>
         </div>
-        <div class="zpeso-item">
-          <span>TARA</span>
-          <strong>${escHtml(fmtKg3(e.tara_kg))}</strong>
-        </div>
-        <div class="zpeso-item zpeso-liq">
-          <span>PESO LÍQUIDO</span>
-          <strong>${escHtml(fmtKg3(e.peso_liquido_kg))}</strong>
-        </div>
-      </div>
 
-      <div class="zbottom">
-        <div class="zbarcode-col">
-          ${gerarBarcodeSvgHtml(e.ean)}
-          ${e.ean_origem ? `<div class="zorig">Origem: ${escHtml(e.ean_origem)}</div>` : ''}
-        </div>
-        <div class="zqr-col">
-          ${gerarQrSvgHtml(e.qr_payload, 52)}
+        <div class="zbottom">
+          <div class="zbarcode-col">
+            ${gerarBarcodeSvgHtml(e.ean)}
+            ${e.ean_origem ? `<div class="zorig">Origem: ${escHtml(e.ean_origem)}</div>` : ''}
+          </div>
+          <div class="zqr-col">
+            ${gerarQrSvgHtml(e.qr_payload, 68)}
+          </div>
         </div>
       </div>
     </div>
@@ -310,40 +338,42 @@ export function montarHtmlEtiqueta100x70(etiquetas) {
   <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <title>Etiqueta WMSphere 100x70mm</title>
+    <title>Etiqueta Testeira WMSphere</title>
     <style>
-      @page { size: 100mm 70mm; margin: 0; }
+      ${pageRule}
       * { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      html, body { width: 100mm; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
-      .zlabel { width: 100mm; height: 70mm; padding: 2mm 2.8mm 1.8mm 2.8mm; display: flex; flex-direction: column; justify-content: space-between; page-break-after: always; break-after: page; overflow: hidden; background: #fff; border: 0.6pt solid #000; }
-      .zlabel:last-child { page-break-after: auto; break-after: auto; }
-      .ztop { background: #000; color: #fff; padding: 1.2mm 2mm; border-radius: 0.8mm; display: flex; justify-content: space-between; align-items: center; gap: 2mm; }
-      .zbrand { font-size: 8.5pt; font-weight: 900; letter-spacing: 0.3px; line-height: 1.05; }
-      .zsub { font-size: 5.5pt; font-weight: 700; opacity: 0.9; margin-top: 0.3mm; }
-      .zselo-pill { background: #fff; color: #000; font-size: 6pt; font-weight: 900; padding: 0.7mm 1.6mm; border-radius: 0.6mm; white-space: nowrap; }
-      .zespec { text-align: center; font-size: 7.4pt; font-weight: 900; letter-spacing: 0.3px; border-bottom: 1pt solid #000; padding: 0.7mm 0; margin-top: 0.6mm; text-transform: uppercase; }
-      .zprod-row { display: flex; align-items: center; justify-content: space-between; gap: 2mm; margin: 0.8mm 0; }
-      .zprod { font-size: 10.5pt; font-weight: 900; line-height: 1.1; text-transform: uppercase; max-height: 8mm; overflow: hidden; flex: 1; }
-      .zcod-box { background: #000; color: #fff; padding: 0.6mm 1.8mm; border-radius: 0.6mm; text-align: center; flex-shrink: 0; }
-      .zcod-box span { display: block; font-size: 4.8pt; font-weight: 700; opacity: 0.85; }
-      .zcod-box strong { display: block; font-size: 8.8pt; font-weight: 900; font-family: 'Courier New', monospace; }
-      .zmeta-grid { display: grid; grid-template-columns: 0.95fr 0.95fr 1.2fr 0.58fr; gap: 1mm; border-top: 0.8pt solid #000; border-bottom: 0.8pt solid #000; padding: 0.8mm 0; }
+      html, body { width: 100%; height: 100%; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
+      body { ${bodyZoomRule} }
+      .zpage { width: ${wrapWidthCss}; height: ${wrapHeightCss}; padding: 1.2mm; page-break-after: always; break-after: page; overflow: hidden; background: #fff; }
+      .zpage:last-child { page-break-after: auto; break-after: auto; }
+      .zlabel { width: 100%; height: 100%; padding: 2mm 2.6mm; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; background: #fff; border: 1pt solid #000; border-radius: 0.8mm; }
+      .ztop { background: #000; color: #fff; padding: 1.5mm 2.4mm; border-radius: 0.8mm; display: flex; justify-content: space-between; align-items: center; gap: 2mm; flex-shrink: 0; }
+      .zbrand { font-size: 10.5pt; font-weight: 900; letter-spacing: 0.3px; line-height: 1.05; }
+      .zsub { font-size: 6.5pt; font-weight: 700; opacity: 0.92; margin-top: 0.4mm; }
+      .zselo-pill { background: #fff; color: #000; font-size: 7.5pt; font-weight: 900; padding: 0.9mm 2mm; border-radius: 0.6mm; white-space: nowrap; }
+      .zespec { text-align: center; font-size: 8.8pt; font-weight: 900; letter-spacing: 0.35px; border-bottom: 1.1pt solid #000; padding: 0.9mm 0; text-transform: uppercase; flex-shrink: 0; }
+      .zprod-row { display: flex; align-items: center; justify-content: space-between; gap: 2.2mm; padding: 0.8mm 0; flex-shrink: 0; }
+      .zprod { font-size: 13pt; font-weight: 900; line-height: 1.12; text-transform: uppercase; max-height: 11.5mm; overflow: hidden; flex: 1; }
+      .zcod-box { background: #000; color: #fff; padding: 0.9mm 2.2mm; border-radius: 0.7mm; text-align: center; flex-shrink: 0; }
+      .zcod-box span { display: block; font-size: 5.5pt; font-weight: 700; opacity: 0.88; }
+      .zcod-box strong { display: block; font-size: 11pt; font-weight: 900; font-family: 'Courier New', monospace; }
+      .zmeta-grid { display: grid; grid-template-columns: 0.95fr 0.95fr 1.25fr 0.6fr; gap: 1.2mm; border-top: 1pt solid #000; border-bottom: 1pt solid #000; padding: 1.1mm 0; flex-shrink: 0; }
       .zcell { display: flex; flex-direction: column; }
-      .zlbl { font-size: 5.3pt; font-weight: 700; color: #222; }
-      .zval { font-size: 8pt; font-weight: 800; }
-      .zval-mono { font-family: 'Courier New', monospace; font-size: 8.2pt; font-weight: 900; }
-      .ztemp { font-size: 5.5pt; font-weight: 800; text-align: center; padding-top: 0.4mm; letter-spacing: 0.2px; }
-      .zpeso-strip { display: grid; grid-template-columns: 1fr 0.85fr 1.25fr; gap: 1.2mm; background: #f3f4f6; border: 1pt solid #000; padding: 0.8mm 1.4mm; margin-top: 0.6mm; }
-      .zpeso-item { display: flex; flex-direction: column; }
-      .zpeso-item span { font-size: 5.2pt; font-weight: 700; }
-      .zpeso-item strong { font-size: 8.4pt; font-weight: 800; font-family: 'Courier New', monospace; }
-      .zpeso-liq strong { font-size: 10.5pt; font-weight: 900; }
-      .zbottom { display: flex; align-items: center; justify-content: space-between; gap: 1.5mm; margin-top: 0.6mm; }
-      .zbarcode-col { flex: 1; display: flex; flex-direction: column; align-items: center; min-width: 0; }
-      .zbarcode-col svg { max-width: 75mm; height: 13mm; }
-      .zorig { font-size: 5.2pt; font-family: 'Courier New', monospace; font-weight: 700; margin-top: 0.2mm; }
-      .zqr-col { flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0.6pt solid #000; padding: 0.5mm; border-radius: 0.5mm; }
-      .zqr-col svg { width: 13mm; height: 13mm; display: block; }
+      .zlbl { font-size: 6.2pt; font-weight: 700; color: #222; }
+      .zval { font-size: 9.5pt; font-weight: 800; }
+      .zval-mono { font-family: 'Courier New', monospace; font-size: 9.8pt; font-weight: 900; }
+      .ztemp { font-size: 6.8pt; font-weight: 800; text-align: center; letter-spacing: 0.25px; flex-shrink: 0; }
+      .zpeso-strip { display: grid; grid-template-columns: 1fr 0.82fr 1.35fr; gap: 1.5mm; background: #f1f5f9; border: 1.1pt solid #000; padding: 1.1mm 2mm; flex-shrink: 0; }
+      .zpeso-item { display: flex; flex-direction: column; justify-content: center; }
+      .zpeso-item span { font-size: 6.2pt; font-weight: 700; }
+      .zpeso-item strong { font-size: 10.2pt; font-weight: 800; font-family: 'Courier New', monospace; }
+      .zpeso-liq strong { font-size: 13.5pt; font-weight: 900; }
+      .zbottom { display: flex; align-items: center; justify-content: space-between; gap: 2mm; flex: 1; min-height: 15mm; max-height: 22mm; padding-top: 0.8mm; }
+      .zbarcode-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; height: 100%; }
+      .zbarcode-col svg { width: 100%; max-width: 100%; height: 100%; max-height: 18mm; display: block; }
+      .zorig { font-size: 6pt; font-family: 'Courier New', monospace; font-weight: 700; margin-top: 0.3mm; }
+      .zqr-col { flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0.8pt solid #000; padding: 0.7mm; border-radius: 0.6mm; background: #fff; }
+      .zqr-col svg { width: 16mm; height: 16mm; display: block; }
     </style>
   </head>
   <body>${cardsHtml}</body>
@@ -430,8 +460,8 @@ export async function despacharImpressaoEtiqueta(etiquetas, { onAbrirModal } = {
   return { modo: 'JANELA', ok: true }
 }
 
-export function imprimirEtiquetasZebraAuto(etiquetas) {
-  const html = montarHtmlEtiqueta100x70(etiquetas)
+export function imprimirEtiquetasZebraAuto(etiquetas, opcoes = {}) {
+  const html = montarHtmlEtiqueta100x70(etiquetas, opcoes)
   if (!html) return
 
   const iframe = document.createElement('iframe')
@@ -612,10 +642,19 @@ export function EtiquetaZebraModal({
   etiquetas = [],
   autoPrint = false,
   onClose,
-  titulo = 'Etiquetas Térmicas Zebra (100 × 70 mm)',
-  subtitulo = 'Confira os dados abaixo. A janela de impressão é configurada em 100mm × 70mm.',
+  titulo = 'Etiquetas Térmicas Testeira (Zebra)',
+  subtitulo = 'Preenchimento automático 100% da etiqueta testeira. Ajuste o formato ou a escala abaixo se sua impressora for 300 DPI.',
 }) {
   const autoPrintedKeyRef = useRef('')
+  const [testeiraTamanho, setTesteiraTamanho] = useState(() => lerConfigEstacao().testeiraTamanho || 'AUTO')
+  const [testeiraEscalaPct, setTesteiraEscalaPct] = useState(() => Number(lerConfigEstacao().testeiraEscalaPct || 100))
+
+  useEffect(() => {
+    if (!isOpen) return
+    const cfg = lerConfigEstacao()
+    setTesteiraTamanho(cfg.testeiraTamanho || 'AUTO')
+    setTesteiraEscalaPct(Number(cfg.testeiraEscalaPct || 100))
+  }, [isOpen])
 
   useEffect(() => {
     if (!isOpen || !autoPrint || !etiquetas?.length) return
@@ -625,6 +664,12 @@ export function EtiquetaZebraModal({
       imprimirEtiquetasZebraAuto(etiquetas)
     }
   }, [isOpen, autoPrint, etiquetas])
+
+  const atualizarTesteira = (patch) => {
+    if (patch.testeiraTamanho !== undefined) setTesteiraTamanho(patch.testeiraTamanho)
+    if (patch.testeiraEscalaPct !== undefined) setTesteiraEscalaPct(patch.testeiraEscalaPct)
+    salvarConfigEstacao(patch)
+  }
 
   if (!isOpen || !etiquetas?.length) return null
 
@@ -642,7 +687,7 @@ export function EtiquetaZebraModal({
       }}>
         <div style={{
           padding: '16px 22px', borderBottom: '1px solid var(--border)',
-          display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12,
+          display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Tag size={20} color="#38bdf8" />
@@ -656,7 +701,7 @@ export function EtiquetaZebraModal({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
               onClick={() => baixarZplEtiquetas(etiquetas)}
@@ -670,14 +715,14 @@ export function EtiquetaZebraModal({
             </button>
             <button
               type="button"
-              onClick={() => imprimirEtiquetasZebraAuto(etiquetas)}
+              onClick={() => imprimirEtiquetasZebraAuto(etiquetas, { testeiraTamanho, testeiraEscalaPct })}
               style={{
                 background: '#16a34a', color: '#fff', border: 'none',
                 padding: '8px 15px', borderRadius: 8, fontSize: 13, fontWeight: 700, cursor: 'pointer',
                 display: 'inline-flex', alignItems: 'center', gap: 6,
               }}
             >
-              <Printer size={15} /> Imprimir Zebra (100×70mm)
+              <Printer size={15} /> Imprimir Testeira
             </button>
             <button
               type="button"
@@ -691,6 +736,51 @@ export function EtiquetaZebraModal({
               <X size={20} />
             </button>
           </div>
+        </div>
+
+        {/* Barra de calibração rápida da etiqueta testeira (salva nesta estação) */}
+        <div style={{
+          padding: '10px 22px',
+          background: 'rgba(15, 23, 42, 0.7)',
+          borderBottom: '1px solid var(--border)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
+          fontSize: 12,
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)', fontWeight: 600 }}>
+              Papel Testeira:
+              <select
+                className="form-input"
+                style={{ height: 30, padding: '2px 8px', fontSize: 12, width: 'auto' }}
+                value={testeiraTamanho}
+                onChange={(e) => atualizarTesteira({ testeiraTamanho: e.target.value })}
+              >
+                {Object.entries(TESTEIRA_PRESETS).map(([k, p]) => (
+                  <option key={k} value={k}>{p.label}</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)', fontWeight: 600 }}>
+              Escala:
+              <select
+                className="form-input"
+                style={{ height: 30, padding: '2px 8px', fontSize: 12, width: 'auto' }}
+                value={testeiraEscalaPct}
+                onChange={(e) => atualizarTesteira({ testeiraEscalaPct: Number(e.target.value) })}
+              >
+                {[90, 100, 110, 120, 130, 135, 140, 145, 150].map((v) => (
+                  <option key={v} value={v}>{v}%{v === 100 ? ' (Padrão)' : v === 145 ? ' (300 DPI)' : ''}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+            No diálogo do Chrome: Margens = <strong>Nenhuma</strong> e Escala = <strong>Padrão</strong>.
+          </span>
         </div>
 
         <div style={{

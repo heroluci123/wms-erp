@@ -113,15 +113,18 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
   const balancaConnRef = useRef(null)
   const ultimoPesoAutoRef = useRef(0)
 
-  // Bipagem (.TXT ou Cadastro Direto com EAN físico)
+  // Bipagem (.TXT em fila contínua/lote ou Cadastro Direto com EAN físico)
   const [subModoBipagem, setSubModoBipagem] = useState('TXT') // 'TXT' | 'DIRETO'
   const [scanTxt, setScanTxt] = useState('')
-  const [bipandoTxt, setBipandoTxt] = useState(false)
-  const bipandoTxtRef = useRef(false)
+  const [pendentesSyncTxt, setPendentesSyncTxt] = useState(0)
   const [preCaixasFornecedor, setPreCaixasFornecedor] = useState([])
   const [ultimoBipadoTxt, setUltimoBipadoTxt] = useState(null)
   const scanTxtRef = useRef(null)
   const reloadTxtTimerRef = useRef(null)
+  const filaBipagemRef = useRef([])
+  const emVooOuFilaSetRef = useRef(new Set())
+  const drenandoFilaRef = useRef(false)
+  const debounceEnvioRef = useRef(null)
 
   // Cadastro Direto por EAN físico da etiqueta
   const [scanDireto, setScanDireto] = useState('')
@@ -185,13 +188,27 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
     }
   }, [toastError])
 
+  const limparFilaBipagem = useCallback(() => {
+    if (debounceEnvioRef.current) {
+      clearTimeout(debounceEnvioRef.current)
+      debounceEnvioRef.current = null
+    }
+    if (reloadTxtTimerRef.current) {
+      clearTimeout(reloadTxtTimerRef.current)
+      reloadTxtTimerRef.current = null
+    }
+    filaBipagemRef.current = []
+    emVooOuFilaSetRef.current.clear()
+    setPendentesSyncTxt(0)
+  }, [])
+
   useEffect(() => {
     carregarLista()
     return () => {
       balancaConnRef.current?.disconnect?.()
-      if (reloadTxtTimerRef.current) clearTimeout(reloadTxtTimerRef.current)
+      limparFilaBipagem()
     }
-  }, [carregarLista])
+  }, [carregarLista, limparFilaBipagem])
 
   const recarregarPcAberto = useCallback(
     async (pcId) => {
@@ -450,85 +467,225 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
     }
   }, [modoDoca, autoGravarEstavel, balancaStatus, balancaEstavel, balancaPeso, salvandoCaixa, handleGravarCaixaPesada])
 
-  const executarBipagemTxt = async (eanRaw) => {
-    if (bipandoTxtRef.current || !pcDetalhe) return
+  const drenarFilaBipagem = useCallback(async () => {
+    if (drenandoFilaRef.current) return
+    drenandoFilaRef.current = true
+    let houveErro = false
+    let pcIdRef = null
+
+    try {
+      while (filaBipagemRef.current.length > 0) {
+        const lote = filaBipagemRef.current.splice(0, 50)
+        const base = lote[0]
+        pcIdRef = base.pcId
+
+        try {
+          const res = await comprasQueries.biparPreCaixasLote({
+            eans: lote.map((x) => x.ean),
+            pedido_compra_id: base.pcId,
+            palete_id: base.paleteId || null,
+            endereco: base.endereco || 'REC',
+          })
+
+          const lotePorNorm = new Map(lote.map((x) => [x.norm, x]))
+          const caixasOk = Array.isArray(res?.caixas) ? res.caixas : []
+          const errosLote = Array.isArray(res?.erros) ? res.erros : []
+
+          if (caixasOk.length > 0) {
+            const pendentesEstado = caixasOk.filter((cx) => {
+              const n = String(cx.ean_caixa || '').replace(/^0+/, '') || String(cx.ean_caixa || '')
+              return !lotePorNorm.get(n)?.otimista
+            })
+
+            if (pendentesEstado.length > 0) {
+              feedbackSom.sucesso()
+              const ultima = pendentesEstado[pendentesEstado.length - 1]
+              setUltimoBipadoTxt({
+                produto_id: ultima.produto_id,
+                produto_codigo: ultima.produto_codigo,
+                produto_descricao: ultima.produto_descricao,
+                ean_caixa: ultima.ean_caixa,
+                peso_kg: Number(ultima.peso_kg || 0),
+                qtd_pecas: ultima.qtd_pecas,
+                lote: ultima.lote,
+              })
+              setPcDetalhe((prev) => {
+                if (!prev || prev.id !== base.pcId) return prev
+                const somaPorProd = new Map()
+                for (const c of pendentesEstado) {
+                  somaPorProd.set(c.produto_id, (somaPorProd.get(c.produto_id) || 0) + Number(c.peso_kg || 0))
+                }
+                const itensAt = (prev.itens || []).map((it) => {
+                  const addKg = somaPorProd.get(it.produto_id) || 0
+                  return addKg > 0
+                    ? { ...it, qtd_kg_recebida: Number((Number(it.qtd_kg_recebida || 0) + addKg).toFixed(3)) }
+                    : it
+                })
+                const existentesIds = new Set((prev.caixas_bipadas || []).map((x) => x.id))
+                const novas = pendentesEstado.filter((c) => !existentesIds.has(c.id))
+                return { ...prev, itens: itensAt, caixas_bipadas: [...novas.reverse(), ...(prev.caixas_bipadas || [])] }
+              })
+            } else {
+              // Troca IDs temporários ('tmp_...') pelos IDs definitivos gravados no banco
+              setPcDetalhe((prev) => {
+                if (!prev || prev.id !== base.pcId) return prev
+                const realByNorm = new Map(
+                  caixasOk.map((c) => [
+                    String(c.ean_caixa || '').replace(/^0+/, '') || String(c.ean_caixa || ''),
+                    c,
+                  ]),
+                )
+                const caixasAt = (prev.caixas_bipadas || []).map((c) => {
+                  const n = String(c.ean_caixa || '').replace(/^0+/, '') || String(c.ean_caixa || '')
+                  return realByNorm.get(n) || c
+                })
+                return { ...prev, caixas_bipadas: caixasAt }
+              })
+            }
+
+            if (caixasOk.length > 1) {
+              const totalLoteKg = caixasOk.reduce((s, c) => s + Number(c.peso_kg || 0), 0)
+              toastSuccess(
+                `${caixasOk.length} caixas bipadas em lote ✅`,
+                `Peso total confirmado: ${fmtKg2(totalLoteKg)}`,
+              )
+            } else {
+              const cx = caixasOk[0]
+              toastSuccess(
+                'Caixa TXT Bipada ✅',
+                `${cx.produto_descricao} • ${fmtKg2(cx.peso_kg)}${cx.qtd_pecas ? ` (${cx.qtd_pecas} pç)` : ''}`,
+              )
+            }
+          }
+
+          if (errosLote.length > 0) {
+            houveErro = true
+            feedbackSom.erro()
+            for (const er of errosLote.slice(0, 3)) {
+              toastError('Erro na bipagem TXT', `${er.ean}: ${er.error}`)
+            }
+            if (errosLote.length > 3) {
+              toastError('Mais erros na bipagem TXT', `+${errosLote.length - 3} etiqueta(s) não processadas.`)
+            }
+          }
+        } catch (err) {
+          houveErro = true
+          feedbackSom.erro()
+          toastError('Erro na bipagem TXT', err.message)
+        } finally {
+          for (const item of lote) {
+            emVooOuFilaSetRef.current.delete(item.norm)
+          }
+          setPendentesSyncTxt(filaBipagemRef.current.length + emVooOuFilaSetRef.current.size)
+        }
+      }
+    } finally {
+      drenandoFilaRef.current = false
+      setPendentesSyncTxt(filaBipagemRef.current.length + emVooOuFilaSetRef.current.size)
+      if (pcIdRef && filaBipagemRef.current.length === 0) {
+        if (reloadTxtTimerRef.current) clearTimeout(reloadTxtTimerRef.current)
+        reloadTxtTimerRef.current = setTimeout(
+          () => {
+            recarregarPcAberto(pcIdRef)
+          },
+          houveErro ? 50 : 450,
+        )
+      }
+    }
+  }, [recarregarPcAberto, toastError, toastSuccess])
+
+  const enfileirarBipagemTxt = (eanRaw) => {
+    if (!pcDetalhe) return
     const cod = String(eanRaw || '').trim()
     if (!cod) return
-    if (txtDisponiveisFornecedor <= 0) {
-      setScanTxt('')
+    const norm = cod.replace(/^0+/, '') || cod
+
+    // Limpa e devolve foco imediatamente para aceitar o próximo bipe sem esperar rede
+    setScanTxt('')
+    setTimeout(() => scanTxtRef.current?.focus(), 0)
+
+    if (txtDisponiveisFornecedor <= 0 && preCaixasFornecedor.length === 0) {
       feedbackSom.erro()
       return toastError(
         'Sem TXT pré-importado',
         `Este fornecedor (${pcDetalhe.fornecedor_nome}) não possui etiquetas TXT pendentes no banco. Use Cadastro Direto (EAN Físico), Pesagem Manual ou importe os arquivos TXT em Compras.`,
       )
     }
-    bipandoTxtRef.current = true
-    setBipandoTxt(true)
-    try {
-      const res = await comprasQueries.biparPreCaixa({
-        ean_caixa: cod,
-        pedido_compra_id: pcDetalhe.id,
-        palete_id: paleteId || null,
-        endereco: enderecoDoca || 'REC',
-      })
-      const cx = res.caixa
-      const pesoBipado = Number(cx.peso_kg || 0)
-      feedbackSom.sucesso()
 
-      // Atualização otimista imediata da barra de progresso e listas (antes mesmo do reload completo)
+    if (emVooOuFilaSetRef.current.has(norm)) {
+      return
+    }
+
+    // Verifica no pool em memória se podemos dar feedback visual & sonoro instantâneo (0ms)
+    const preMatch = preCaixasFornecedor.find((p) => {
+      const pn = String(p.ean_caixa || '').replace(/^0+/, '') || String(p.ean_caixa || '')
+      return pn === norm
+    })
+    const prodNoPedido = preMatch && (pcDetalhe.itens || []).some((it) => it.produto_id === preMatch.produto_id)
+    const otimista = Boolean(preMatch && prodNoPedido)
+
+    if (otimista) {
+      const pesoLiq = Number(preMatch.peso_liquido_kg || 0)
+      feedbackSom.sucesso()
       setPcDetalhe((prev) => {
-        if (!prev) return prev
-        const itensAtualizados = (prev.itens || []).map((it) =>
-          it.produto_id === cx.produto_id
-            ? { ...it, qtd_kg_recebida: Number((Number(it.qtd_kg_recebida || 0) + pesoBipado).toFixed(3)) }
+        if (!prev || prev.id !== pcDetalhe.id) return prev
+        const itensAt = (prev.itens || []).map((it) =>
+          it.produto_id === preMatch.produto_id
+            ? { ...it, qtd_kg_recebida: Number((Number(it.qtd_kg_recebida || 0) + pesoLiq).toFixed(3)) }
             : it,
         )
-        const jaExiste = (prev.caixas_bipadas || []).some((c) => c.id === cx.id)
-        const caixasAtualizadas = jaExiste ? prev.caixas_bipadas : [cx, ...(prev.caixas_bipadas || [])]
-        return { ...prev, itens: itensAtualizados, caixas_bipadas: caixasAtualizadas }
+        const novaPrevia = {
+          id: `tmp_${preMatch.id}`,
+          ean_caixa: preMatch.ean_caixa,
+          produto_id: preMatch.produto_id,
+          produto_codigo: preMatch.produto_codigo,
+          produto_descricao: preMatch.produto_descricao,
+          peso_bruto_kg: preMatch.peso_bruto_kg ?? pesoLiq,
+          tara_kg: 0,
+          peso_kg: pesoLiq,
+          qtd_pecas: preMatch.qtd_pecas,
+          data_producao: preMatch.data_producao,
+          validade: preMatch.validade,
+          lote: preMatch.lote,
+          endereco: enderecoDoca || 'REC',
+          custo_unitario_kg: preMatch.custo_unitario_kg || 0,
+        }
+        return { ...prev, itens: itensAt, caixas_bipadas: [novaPrevia, ...(prev.caixas_bipadas || [])] }
       })
-      setPreCaixasFornecedor((prev) =>
-        prev.filter((p) => {
-          const a = String(p.ean_caixa || '').replace(/^0+/, '')
-          const b = String(cx.ean_caixa || cod).replace(/^0+/, '')
-          return a !== b
-        }),
-      )
+      setPreCaixasFornecedor((prev) => prev.filter((p) => p.id !== preMatch.id))
       setTxtDisponiveisFornecedor((prev) => Math.max(0, Number(prev || 0) - 1))
       setUltimoBipadoTxt({
-        produto_id: cx.produto_id,
-        produto_codigo: cx.produto_codigo,
-        produto_descricao: cx.produto_descricao,
-        ean_caixa: cx.ean_caixa,
-        peso_kg: pesoBipado,
-        qtd_pecas: cx.qtd_pecas,
-        lote: cx.lote,
+        produto_id: preMatch.produto_id,
+        produto_codigo: preMatch.produto_codigo,
+        produto_descricao: preMatch.produto_descricao,
+        ean_caixa: preMatch.ean_caixa,
+        peso_kg: pesoLiq,
+        qtd_pecas: preMatch.qtd_pecas,
+        lote: preMatch.lote,
       })
-
-      toastSuccess(
-        'Caixa TXT Bipada ✅',
-        `${cx.produto_descricao} • ${fmtKg2(pesoBipado)}${cx.qtd_pecas ? ` (${cx.qtd_pecas} pç)` : ''}`,
-      )
-      setScanTxt('')
-      const pcIdAtual = pcDetalhe.id
-      if (reloadTxtTimerRef.current) clearTimeout(reloadTxtTimerRef.current)
-      reloadTxtTimerRef.current = setTimeout(() => {
-        recarregarPcAberto(pcIdAtual)
-      }, 650)
-    } catch (err) {
-      feedbackSom.erro()
-      toastError('Erro na bipagem TXT', err.message)
-      setScanTxt('')
-    } finally {
-      bipandoTxtRef.current = false
-      setBipandoTxt(false)
-      setTimeout(() => scanTxtRef.current?.focus(), 20)
     }
+
+    emVooOuFilaSetRef.current.add(norm)
+    filaBipagemRef.current.push({
+      ean: cod,
+      norm,
+      pcId: pcDetalhe.id,
+      paleteId: paleteId || null,
+      endereco: enderecoDoca || 'REC',
+      otimista,
+    })
+    setPendentesSyncTxt(emVooOuFilaSetRef.current.size)
+
+    if (debounceEnvioRef.current) clearTimeout(debounceEnvioRef.current)
+    debounceEnvioRef.current = setTimeout(() => {
+      debounceEnvioRef.current = null
+      drenarFilaBipagem()
+    }, 120)
   }
 
-  const handleBiparModoTxt = async (e) => {
+  const handleBiparModoTxt = (e) => {
     e?.preventDefault()
-    await executarBipagemTxt(scanTxt)
+    enfileirarBipagemTxt(scanTxt)
   }
 
   const handleConfirmarEanDireto = (e) => {
@@ -799,6 +956,7 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
               className="btn btn--ghost btn--sm"
               onClick={() => {
                 balancaConnRef.current?.disconnect?.()
+                limparFilaBipagem()
                 setPcDetalhe(null)
                 carregarLista()
               }}
@@ -1292,10 +1450,20 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                         </button>
                       </div>
                     ) : (
-                      <div className="p-10 rounded text-xs" style={{ background: 'rgba(6,182,212,0.1)', border: '1px solid rgba(6,182,212,0.35)' }}>
-                        <strong className="text-cyan">Bipagem Livre (.TXT) — Não precisa selecionar item!</strong>{' '}
-                        Bipe todas as caixas em qualquer ordem: o sistema identifica o produto automaticamente e vai contabilizando na hora.{' '}
-                        (<strong>{txtDisponiveisFornecedor}</strong> caixa(s) pendente(s) no pool de {pcDetalhe.fornecedor_nome}.)
+                      <div
+                        className="p-10 rounded text-xs flex justify-between items-center flex-wrap gap-8"
+                        style={{ background: 'rgba(6,182,212,0.1)', border: '1px solid rgba(6,182,212,0.35)' }}
+                      >
+                        <div>
+                          <strong className="text-cyan">Bipagem Contínua (.TXT) — Não precisa esperar nem selecionar item!</strong>{' '}
+                          Bipe todas as caixas em sequência rápida: o leitor limpa na hora e envia em lote automático.{' '}
+                          (<strong>{txtDisponiveisFornecedor}</strong> pendente(s) no pool de {pcDetalhe.fornecedor_nome}.)
+                        </div>
+                        {pendentesSyncTxt > 0 && (
+                          <span className="badge badge--info flex items-center gap-4">
+                            <RefreshCw size={11} className="animate-spin" /> Sincronizando {pendentesSyncTxt} caixa(s)...
+                          </span>
+                        )}
                       </div>
                     )}
 
@@ -1306,12 +1474,12 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                         autoFocus
                         className="form-input form-input--scanner"
                         style={{ flex: 1 }}
-                        placeholder="Bipe qualquer caixa do pedido fora de ordem e pressione Enter..."
+                        placeholder="Bipe várias caixas seguidas (qualquer ordem) sem precisar esperar..."
                         value={scanTxt}
                         onChange={(e) => setScanTxt(e.target.value)}
                       />
-                      <button type="submit" className="btn btn--primary" disabled={bipandoTxt || !scanTxt.trim()}>
-                        <Barcode size={16} /> {bipandoTxt ? 'Bipando...' : 'Bipar Caixa'}
+                      <button type="submit" className="btn btn--primary" disabled={!scanTxt.trim()}>
+                        <Barcode size={16} /> Bipar Caixa
                       </button>
                     </form>
 
@@ -1366,8 +1534,7 @@ export function RecebimentoPedidoDoca({ onPedidoAbertoChange } = {}) {
                                   <button
                                     type="button"
                                     className="btn btn--ghost btn--sm text-cyan"
-                                    disabled={bipandoTxt}
-                                    onClick={() => executarBipagemTxt(cx.ean_caixa)}
+                                    onClick={() => enfileirarBipagemTxt(cx.ean_caixa)}
                                     title="Confirmar recebimento desta caixa (caso etiqueta física esteja ilegível)"
                                   >
                                     <Barcode size={13} /> Bipar

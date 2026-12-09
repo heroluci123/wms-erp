@@ -111,6 +111,37 @@ export function ConfigEstacaoModal({ isOpen, onClose, onSaved }) {
               </div>
             </div>
 
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }} className="mb-10">
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Papel Etiqueta Testeira (Caixas)</label>
+                <select
+                  className="form-input"
+                  value={cfg.testeiraTamanho || 'AUTO'}
+                  onChange={(e) => setCfg((p) => ({ ...p, testeiraTamanho: e.target.value }))}
+                >
+                  <option value="AUTO">Auto (preencher 100% do papel da impressora)</option>
+                  <option value="100x70">100 × 70 mm</option>
+                  <option value="100x80">100 × 80 mm</option>
+                  <option value="100x100">100 × 100 mm</option>
+                  <option value="105x75">105 × 75 mm</option>
+                </select>
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Escala Testeira (ajuste fino)</label>
+                <select
+                  className="form-input"
+                  value={Number(cfg.testeiraEscalaPct || 100)}
+                  onChange={(e) => setCfg((p) => ({ ...p, testeiraEscalaPct: Number(e.target.value) }))}
+                >
+                  {[90, 100, 110, 120, 130, 135, 140, 145, 150].map((v) => (
+                    <option key={v} value={v}>
+                      {v}%{v === 100 ? ' (Padrão)' : v === 145 ? ' (Compensação 300 DPI)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             {hasElectronPrinter && cfg.modoImpressao === 'SILENCIOSA' && (
               <div className="form-group mb-10">
                 <label className="form-label">Impressora Zebra Instalada no Windows</label>

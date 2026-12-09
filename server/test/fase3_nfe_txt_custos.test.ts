@@ -613,3 +613,174 @@ test('Fase 3B: Layout 13 colunas Paula & Ribeiro / Agua Santa (sem descricao, co
     await conn.close?.()
   }
 })
+
+test('Fase 3C: Bipagem TXT em lote (POST /api/recebimento/bipar-pre-caixas-lote) fora de ordem + deduplicacao + posicao REC', async () => {
+  const conn = await createDbConnection(TEST_ENV)
+  await runMigrationsAndSeed(conn)
+  const app = await buildApp(conn, TEST_ENV)
+
+  try {
+    const token = await loginAs(app, 'Luciano', '7410')
+    const headers = { authorization: `Bearer ${token}` }
+
+    const resLayouts = await app.inject({ method: 'GET', url: '/api/compras/layouts-txt', headers })
+    assert.equal(resLayouts.statusCode, 200)
+    const layout13 = (resLayouts.json().data as Array<any>).find((l) => /13\s*colunas/i.test(l.nome || ''))
+    assert.ok(layout13)
+
+    const resForn = await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/fornecedores',
+      headers,
+      payload: {
+        codigo: 'PAULA-LOTE',
+        razao_social: 'PAULA & RIBEIRO LTDA',
+        nome_fantasia: 'Paula & Ribeiro Lote',
+        cnpj_cpf: '08020817000133',
+        uf: 'MS',
+        cidade: 'TRES LAGOAS',
+        registro_sanitario_sif: 'SIF 2003',
+      },
+    })
+    assert.equal(resForn.statusCode, 201, resForn.body)
+    const fornId = resForn.json().id
+
+    const resP1 = await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/produtos',
+      headers,
+      payload: {
+        codigo: '7615',
+        descricao: 'COSTELA DO DIANTEIRO (A. EM TIRAS T7)',
+        tipo_produto: 'Materia Prima',
+        classificacao: 'MATERIA_PRIMA',
+        unidade: 'KG',
+      },
+    })
+    assert.equal(resP1.statusCode, 201)
+    const p1Id = resP1.json().id
+
+    const resP2 = await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/produtos',
+      headers,
+      payload: {
+        codigo: '3235',
+        descricao: 'CONTRA FILE (BARRA T7)',
+        tipo_produto: 'Materia Prima',
+        classificacao: 'MATERIA_PRIMA',
+        unidade: 'KG',
+      },
+    })
+    assert.equal(resP2.statusCode, 201)
+    const p2Id = resP2.json().id
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/enderecos',
+      headers,
+      payload: { codigo: 'REC', descricao: 'Doca Recebimento', tipo: 'DOCA' },
+    })
+
+    const resPc = await app.inject({
+      method: 'POST',
+      url: '/api/compras',
+      headers,
+      payload: {
+        fornecedor_id: fornId,
+        finalidade: 'MATERIA_PRIMA',
+        aprovar: true,
+        itens: [
+          { produto_id: p1Id, qtd_kg_solicitada: 56.08, preco_unitario_kg: 34.65 },
+          { produto_id: p2Id, qtd_kg_solicitada: 51.53, preco_unitario_kg: 68.25 },
+        ],
+      },
+    })
+    assert.equal(resPc.statusCode, 201, resPc.body)
+    const pcId = resPc.json().id
+
+    const txt4 = [
+      'AGUA SANTA (PA2);0025767231008466;8466;;04122026;04122026;04122026;04122027;07122026;228569;20;27,86;36600',
+      'AGUA SANTA (PA2);0025767354008466;8466;;04122026;04122026;04122026;04122027;07122026;228569;20;28,22;36600',
+      'AGUA SANTA (PA2);0025767464003126;3126;;04122026;04122026;04122026;04122027;07122026;228569;4;24,89;36601',
+      'AGUA SANTA (PA2);0025767468003126;3126;;04122026;04122026;04122026;04122027;07122026;228569;4;26,64;36601',
+    ].join('\n')
+
+    const resImp = await app.inject({
+      method: 'POST',
+      url: '/api/compras/importar-lote',
+      headers,
+      payload: {
+        fornecedor_id: fornId,
+        layout_id: layout13.id,
+        modo_entrada: 'PRE_RECEBIMENTO',
+        depara_vinculos: [
+          { codigo_fornecedor: '8466', descricao_fornecedor: 'COSTELA T7', produto_id: p1Id },
+          { codigo_fornecedor: '3126', descricao_fornecedor: 'CONTRA FILE T7', produto_id: p2Id },
+        ],
+        txts: [{ nome: 'ETIQUETAS_AGUA_SANTA_LOTE.txt', conteudo: txt4 }],
+      },
+    })
+    assert.equal(resImp.statusCode, 201, resImp.body)
+
+    // Enviar 3 EANs fora de ordem (1 sem zeros à esquerda) + 1 inexistente no mesmo lote
+    const resLote = await app.inject({
+      method: 'POST',
+      url: '/api/recebimento/bipar-pre-caixas-lote',
+      headers,
+      payload: {
+        pedido_compra_id: pcId,
+        endereco: 'REC',
+        eans: [
+          '0025767468003126', // Contra File 26.64 (fora de ordem)
+          '25767231008466',   // Costela 27.86 (sem zeros a esquerda!)
+          '99999999999999',   // Inexistente
+          '0025767354008466', // Costela 28.22
+        ],
+      },
+    })
+    assert.equal(resLote.statusCode, 200, resLote.body)
+    const loteJson = resLote.json()
+    assert.equal(loteJson.processadas, 3)
+    assert.equal(loteJson.caixas.length, 3)
+    assert.equal(loteJson.erros.length, 1)
+    assert.equal(loteJson.erros[0].code, 'NAO_ENCONTRADA')
+
+    // Verificar PC atualizado (PARCIAL e qtd_kg_recebida somada nos 2 produtos)
+    const resPcDet = await app.inject({ method: 'GET', url: `/api/compras/${pcId}`, headers })
+    assert.equal(resPcDet.statusCode, 200)
+    const pcDet = resPcDet.json().data
+    assert.equal(pcDet.status, 'PARCIAL')
+    assert.equal(pcDet.caixas_bipadas.length, 3)
+    const itemP1 = pcDet.itens.find((i: any) => i.produto_id === p1Id)
+    const itemP2 = pcDet.itens.find((i: any) => i.produto_id === p2Id)
+    assert.equal(itemP1.qtd_kg_recebida, 56.08) // 27.86 + 28.22
+    assert.equal(itemP2.qtd_kg_recebida, 26.64)
+
+    // Verificar estoque_posicao recalculada em REC
+    const resEstEnd = await app.inject({ method: 'GET', url: '/api/estoque/posicoes?endereco=REC', headers })
+    assert.equal(resEstEnd.statusCode, 200)
+    const posP1 = (resEstEnd.json().data as Array<any>).find((r) => r.produto_id === p1Id && r.endereco === 'REC')
+    assert.ok(posP1)
+    assert.equal(Number(posP1.qtd_caixas), 2)
+
+    // Reenviar EAN já bipado + EAN restante no mesmo lote -> 1 DUPLICADA e 1 processada!
+    const resReenvio = await app.inject({
+      method: 'POST',
+      url: '/api/recebimento/bipar-pre-caixas-lote',
+      headers,
+      payload: {
+        pedido_compra_id: pcId,
+        endereco: 'REC',
+        eans: ['0025767468003126', '0025767464003126'],
+      },
+    })
+    assert.equal(resReenvio.statusCode, 200, resReenvio.body)
+    assert.equal(resReenvio.json().processadas, 1)
+    assert.equal(resReenvio.json().erros.length, 1)
+    assert.equal(resReenvio.json().erros[0].code, 'DUPLICADA')
+  } finally {
+    await app.close()
+    await conn.close?.()
+  }
+})
