@@ -259,8 +259,12 @@ export async function exportRelatorioWmsExcel({
     .map((item) => {
       const dtEntrada = toExcelDateOnlyBRT(item.created_at);
       const origemRaw = String(item.origem_tipo || '').toUpperCase();
+      const isDev = origemRaw === 'DEVOLUCAO' || item.origem_operacao === 'DEVOLUCAO';
       let origemDoc = '';
-      if (item.recebimento_nf) {
+      if (isDev) {
+        const docDev = item.devolucao_codigo || item.recebimento_codigo;
+        origemDoc = docDev ? `DEVOLUÇÃO (${docDev})` : 'DEVOLUÇÃO';
+      } else if (item.recebimento_nf) {
         origemDoc = `NF ${item.recebimento_nf}`;
       } else if (item.recebimento_codigo) {
         origemDoc = String(item.recebimento_codigo);
@@ -695,9 +699,12 @@ export async function exportRelatorioWmsExcel({
     const desc = String(item.produto_descricao || '');
     const key = `${cod}__${desc}`;
     const origemRaw = String(item.origem_tipo || '').toUpperCase();
-    const origLabel = origemRaw === 'PRODUCAO' || item.origem_operacao === 'PRODUCAO' || isEnderecoProducao(item.endereco)
-      ? 'Retorno de Produção'
-      : 'Recebimento / Carga';
+    const isDev = origemRaw === 'DEVOLUCAO' || item.origem_operacao === 'DEVOLUCAO';
+    const origLabel = isDev
+      ? 'Entrada por Devolução'
+      : origemRaw === 'PRODUCAO' || item.origem_operacao === 'PRODUCAO' || isEnderecoProducao(item.endereco)
+        ? 'Retorno de Produção'
+        : 'Recebimento / Carga';
     const liq = Number(item.peso_kg || 0);
     const tara = Number(item.tara_kg || 0);
     const bruto = item.peso_bruto_kg != null && Number(item.peso_bruto_kg) > 0 ? Number(item.peso_bruto_kg) : Number((liq + tara).toFixed(2));
@@ -1215,9 +1222,12 @@ export async function exportRelatorioWmsExcel({
     const tara = Number(item.tara_kg || 0);
     const bruto = item.peso_bruto_kg != null ? Number(item.peso_bruto_kg) : Number((liq + tara).toFixed(2));
     const origemRaw = String(item.origem_tipo || '').toUpperCase();
-    const origem = origemRaw === 'PRODUCAO' || item.origem_operacao === 'PRODUCAO' || isEnderecoProducao(item.endereco)
-      ? 'RETORNO DE PRODUÇÃO'
-      : (origemRaw || item.origem_operacao || 'CARGA / RECEBIMENTO');
+    const isDev = origemRaw === 'DEVOLUCAO' || item.origem_operacao === 'DEVOLUCAO';
+    const origem = isDev
+      ? (item.devolucao_codigo ? `ENTRADA POR DEVOLUÇÃO (${item.devolucao_codigo})` : 'ENTRADA POR DEVOLUÇÃO')
+      : origemRaw === 'PRODUCAO' || item.origem_operacao === 'PRODUCAO' || isEnderecoProducao(item.endereco)
+        ? 'RETORNO DE PRODUÇÃO'
+        : (origemRaw || item.origem_operacao || 'CARGA / RECEBIMENTO');
 
     row.getCell(1).value = dtEnt;
     row.getCell(2).value = origem;

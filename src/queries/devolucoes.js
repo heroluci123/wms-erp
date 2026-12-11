@@ -122,4 +122,14 @@ export const devolucoesQueries = {
       body: { endereco_destino },
     })
   },
+
+  async corrigirFilialDevolucao(devolucaoId, { filial_destino_id, endereco_destino } = {}) {
+    if (!filial_destino_id) {
+      throw new Error('Selecione a filial de destino.')
+    }
+    return await apiRequest(`/api/devolucoes/${devolucaoId}/corrigir-filial`, {
+      method: 'POST',
+      body: { filial_destino_id, endereco_destino },
+    })
+  },
 }

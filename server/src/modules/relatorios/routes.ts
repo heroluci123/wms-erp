@@ -367,7 +367,7 @@ export function registerRelatoriosRoutes(app: FastifyInstance, conn: DbConnectio
         throw new HttpError(400, 'Data final não pode ser menor que a inicial.')
       }
 
-      const [estRes, romRes, saiRes, entRes] = await Promise.all([
+      const [estRes, romRes, saiRes, entRes, devEntRes] = await Promise.all([
         conn.db.execute(sql`
           SELECT c.id, c.ean_caixa, c.endereco, c.lote, c.data_producao, c.validade,
                  c.peso_bruto_kg, c.tara_kg, c.peso_kg, c.qtd_pecas, c.origem_tipo,
@@ -439,6 +439,34 @@ export function registerRelatoriosRoutes(app: FastifyInstance, conn: DbConnectio
           ORDER BY c.created_at DESC
           LIMIT 10000
         `),
+        conn.db.execute(sql`
+          SELECT di.id AS devolucao_item_id,
+                 c.id, c.ean_caixa, c.endereco, c.lote, c.data_producao, c.validade,
+                 c.peso_bruto_kg, c.tara_kg, di.peso_kg, c.qtd_pecas,
+                 'DEVOLUCAO'::text AS origem_tipo,
+                 c.status AS status_caixa,
+                 d.created_at AS created_at,
+                 d.codigo AS recebimento_codigo,
+                 NULL::text AS recebimento_nf,
+                 NULL::text AS op_codigo,
+                 d.codigo AS devolucao_codigo,
+                 d.motivo AS devolucao_motivo,
+                 COALESCE(NULLIF(di.pedido_codigo, ''), d.pedido_codigo) AS devolucao_pedido_codigo,
+                 COALESCE(NULLIF(di.cliente_nome, ''), d.cliente_nome) AS devolucao_cliente_nome,
+                 p.id AS produto_id, p.codigo AS produto_codigo, p.descricao AS produto_descricao,
+                 p.grupo, p.tipo_produto, p.valor_unitario,
+                 'DEVOLUCAO'::text AS origem_operacao,
+                 d.operador_nome AS operador_entrada
+          FROM devolucao_itens di
+          JOIN devolucoes d ON d.id = di.devolucao_id
+          JOIN estoque_caixas c ON c.id = di.caixa_id
+          JOIN produtos p ON p.id = di.produto_id
+          WHERE d.tenant_id = ${ctx.tenantId}
+            AND d.filial_id = ${ctx.filialId}
+            AND DATE(d.created_at - INTERVAL '3 hours') BETWEEN ${dIni} AND ${dFim}
+          ORDER BY d.created_at DESC
+          LIMIT 5000
+        `),
       ])
 
       const stripOperador = (item: Record<string, unknown>): Record<string, unknown> =>
@@ -468,13 +496,21 @@ export function registerRelatoriosRoutes(app: FastifyInstance, conn: DbConnectio
           valor_unitario: toNum(it.valor_unitario, 0),
         }))
 
-      const entradasCaixas = (entRes.rows as Array<Record<string, unknown>>).map((it) => ({
+      const mapEntrada = (it: Record<string, unknown>): Record<string, unknown> => ({
         ...stripOperador(it),
         peso_kg: toNum(it.peso_kg, 0),
         peso_bruto_kg: toNum(it.peso_bruto_kg, 0),
         tara_kg: toNum(it.tara_kg, 0),
         valor_unitario: toNum(it.valor_unitario, 0),
-      }))
+      })
+
+      const entradasCaixas = [
+        ...(entRes.rows as Array<Record<string, unknown>>).map(mapEntrada),
+        ...(devEntRes.rows as Array<Record<string, unknown>>).map(mapEntrada),
+      ].sort(
+        (a, b) =>
+          new Date(String(b.created_at || 0)).getTime() - new Date(String(a.created_at || 0)).getTime(),
+      )
 
       const romaneiosFinal = romRows.map((rom) => {
         const itens = saidasItens.filter((it) => String(it.romaneio_id) === String(rom.id))

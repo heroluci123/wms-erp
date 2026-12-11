@@ -572,31 +572,46 @@ export function RelatorioGeralWms({ somenteCliente = false }) {
       (e.produto_descricao || '').toLowerCase().includes(termo) ||
       String(e.produto_codigo || '').toLowerCase().includes(termo) ||
       String(e.ean_caixa || '').toLowerCase().includes(termo) ||
-      (e.endereco || '').toLowerCase().includes(termo)
+      (e.endereco || '').toLowerCase().includes(termo) ||
+      String(e.devolucao_codigo || '').toLowerCase().includes(termo) ||
+      String(e.devolucao_pedido_codigo || '').toLowerCase().includes(termo) ||
+      String(e.devolucao_cliente_nome || '').toLowerCase().includes(termo) ||
+      String(e.recebimento_codigo || '').toLowerCase().includes(termo)
     );
   }, [dados.entradasCaixas, termo]);
 
   const resumoEntradasPorProduto = useMemo(() => {
     const map = new Map();
     entradasFiltradas.forEach(it => {
-      const k = `${it.produto_codigo}__${it.produto_descricao}`;
-      const orig = it.origem_operacao === 'PRODUCAO' || String(it.endereco || '').toUpperCase().includes('PRODU')
-        ? 'Retorno de Produção'
-        : 'Recebimento / Carga';
+      const isDev = it.origem_operacao === 'DEVOLUCAO' || String(it.origem_tipo || '').toUpperCase() === 'DEVOLUCAO';
+      const isProd = !isDev && (it.origem_operacao === 'PRODUCAO' || String(it.origem_tipo || '').toUpperCase() === 'PRODUCAO' || String(it.endereco || '').toUpperCase().includes('PRODU'));
+      const orig = isDev
+        ? 'Entrada por Devolução'
+        : isProd
+          ? 'Retorno de Produção'
+          : 'Recebimento / Carga';
+      const k = `${it.produto_codigo}__${it.produto_descricao}__${orig}`;
       if (!map.has(k)) {
         map.set(k, {
           codigo: it.produto_codigo,
           descricao: it.produto_descricao,
           origem: orig,
+          isDevolucao: isDev,
+          docsSet: new Set(),
           qtd_caixas: 0,
           peso_kg: 0
         });
       }
       const p = map.get(k);
+      if (isDev && (it.devolucao_codigo || it.recebimento_codigo)) {
+        p.docsSet.add(it.devolucao_codigo || it.recebimento_codigo);
+      }
       p.qtd_caixas += 1;
       p.peso_kg += Number(it.peso_kg || 0);
     });
-    return Array.from(map.values()).sort((a, b) => b.peso_kg - a.peso_kg);
+    return Array.from(map.values())
+      .map(p => ({ ...p, docs: Array.from(p.docsSet) }))
+      .sort((a, b) => b.peso_kg - a.peso_kg);
   }, [entradasFiltradas]);
 
   // Totais Gerais
@@ -1120,8 +1135,13 @@ export function RelatorioGeralWms({ somenteCliente = false }) {
                           <td className="font-mono">{p.codigo}</td>
                           <td className="font-bold">{p.descricao}</td>
                           <td>
-                            <span className="px-8 py-2 rounded bg-bg-2 border border-border text-[11px] font-bold">
-                              {p.origem}
+                            <span
+                              className="px-8 py-2 rounded border text-[11px] font-bold"
+                              style={p.isDevolucao
+                                ? { background: 'rgba(245, 158, 11, 0.14)', borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' }
+                                : { background: 'var(--bg-2)', borderColor: 'var(--border)' }}
+                            >
+                              {p.origem}{p.docs?.length ? ` (${p.docs.join(', ')})` : ''}
                             </span>
                           </td>
                           <td style={{ textAlign: 'right' }} className="font-mono">{p.qtd_caixas} cx</td>
@@ -1457,7 +1477,7 @@ export function RelatorioGeralWms({ somenteCliente = false }) {
         {secoesAtivas.entradas && (
           <div className="pw-major-section pw-section-entradas">
             <div className="pw-major-header">
-              <span>SEÇÃO 2 — ENTRADAS REGISTRADAS NO PERÍODO (RECEBIMENTO / PRODUÇÃO)</span>
+              <span>SEÇÃO 2 — ENTRADAS REGISTRADAS NO PERÍODO (RECEBIMENTO / PRODUÇÃO / DEVOLUÇÃO)</span>
               <span>{totais.entradasCaixasCount} Caixas | Peso Total: {fmtKg(totais.entradasKg)}</span>
             </div>
 
@@ -1476,7 +1496,9 @@ export function RelatorioGeralWms({ somenteCliente = false }) {
                   <tr key={idx} className={idx % 2 === 1 ? 'pw-tr-zebra' : ''}>
                     <td className="pw-mono">{p.codigo}</td>
                     <td><strong>{p.descricao}</strong></td>
-                    <td>{p.origem}</td>
+                    <td>
+                      {p.origem}{p.docs?.length ? ` (${p.docs.join(', ')})` : ''}
+                    </td>
                     <td style={{ textAlign: 'right' }}>{p.qtd_caixas} cx</td>
                     <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{fmtKg(p.peso_kg)}</td>
                   </tr>

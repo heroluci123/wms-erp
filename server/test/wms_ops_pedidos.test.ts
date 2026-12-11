@@ -1983,3 +1983,219 @@ test('WMS Parte 2J: Devolucao resiste a sequencia ean_sequencias dessincronizada
     await conn.close()
   }
 })
+
+test('WMS Parte 2K: Alerta filial divergente + Corrigir Filial da Devolucao (1/1 -> 1/2) + Relatorio Executivo Entrada por Devolucao', async () => {
+  const { conn, app, headers, paId, taraId, clienteId } = await setupBaseApp()
+  try {
+    // 1. Descobrir filial 1 e criar filial 2 (1/2)
+    const filiaisRes = await app.inject({ method: 'GET', url: '/api/cadastros/filiais', headers })
+    assert.equal(filiaisRes.statusCode, 200)
+    const filial1Id = filiaisRes.json().data[0].id as string
+
+    const fil2Create = await app.inject({
+      method: 'POST',
+      url: '/api/cadastros/filiais',
+      headers,
+      payload: {
+        codigo: '2',
+        nome: 'Estoque / Distribuicao Principal',
+        tipo_unidade: 'DISTRIBUICAO',
+        uf: 'SP',
+      },
+    })
+    assert.equal(fil2Create.statusCode, 201, fil2Create.body)
+    const filial2Id = fil2Create.json().id as string
+
+    const headersF1 = { ...headers, 'x-filial-id': filial1Id }
+    const headersF2 = { ...headers, 'x-filial-id': filial2Id }
+
+    // 2. Criar endereco 1R-01-1 na filial 2 e receber + expedir caixa na filial 2
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/cadastros/locais',
+          headers: headersF2,
+          payload: { endereco: '1R-01-1', capacidade_max_caixas: 50, tipo_armazenamento: 'FRIO' },
+        })
+      ).statusCode,
+      201,
+    )
+
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/recebimento/caixa',
+          headers: headersF2,
+          payload: {
+            ean_caixa: '0025767468009999',
+            produto_id: paId,
+            endereco: '1R-01-1',
+            data_producao: '2026-12-04',
+            validade: '2027-12-04',
+            peso_bruto_kg: 27.64,
+            tara_id: taraId,
+            tara_kg: 1.0,
+            qtd_pecas: 4,
+          },
+        })
+      ).statusCode,
+      201,
+    )
+
+    const pedRes = await app.inject({
+      method: 'POST',
+      url: '/api/pedidos',
+      headers: headersF2,
+      payload: {
+        titulo: 'Pedido Filial 2',
+        cliente_id: clienteId,
+        cliente: 'BEEF CONTAINER LIMITADA',
+        previsao_entrega: '2026-12-11',
+        liberar: true,
+        itens: [{ produto_id: paId, qtd_kg_solicitada: 26.64, preco_unitario: 68.25 }],
+      },
+    })
+    assert.equal(pedRes.statusCode, 201, pedRes.body)
+    const pedidoId = pedRes.json().id as string
+
+    const iniRes = await app.inject({
+      method: 'POST',
+      url: `/api/saida/iniciar-pedido/${pedidoId}`,
+      headers: headersF2,
+    })
+    assert.equal(iniRes.statusCode, 200, iniRes.body)
+    const romId = iniRes.json().romaneio.id as string
+
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/romaneios/${romId}/caixa`,
+          headers: headersF2,
+          payload: { ean_caixa: '0025767468009999', confirmarExcesso: true },
+        })
+      ).statusCode,
+      200,
+    )
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/romaneios/${romId}/finalizar-montagem`,
+          headers: headersF2,
+        })
+      ).statusCode,
+      200,
+    )
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/romaneios/${romId}/conferir`,
+          headers: headersF2,
+          payload: { codigo: '0025767468009999' },
+        })
+      ).statusCode,
+      200,
+    )
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/romaneios/${romId}/expedir`,
+          headers: headersF2,
+        })
+      ).statusCode,
+      200,
+    )
+
+    // 3. Consultar caixa para devolucao estando logado na Filial 1 -> deve alertar filial_divergente = true
+    const buscaDiv = await app.inject({
+      method: 'GET',
+      url: '/api/devolucoes/buscar-caixa?ean=0025767468009999',
+      headers: headersF1,
+    })
+    assert.equal(buscaDiv.statusCode, 200, buscaDiv.body)
+    assert.equal(buscaDiv.json().caixa.filial_divergente, true)
+    assert.equal(buscaDiv.json().caixa.filial_origem_id, filial2Id)
+
+    // 4. Registrar devolucao por engano na Filial 1
+    const devErrada = await app.inject({
+      method: 'POST',
+      url: '/api/devolucoes',
+      headers: headersF1,
+      payload: {
+        eans: ['0025767468009999'],
+        motivo: 'DIVERGENCIA_PEDIDO',
+        acao_estoque: 'DISPONIVEL',
+        endereco_destino: 'A-01-01',
+      },
+    })
+    assert.equal(devErrada.statusCode, 201, devErrada.body)
+    const devId = devErrada.json().id as string
+
+    // Confirmar que a caixa foi parar erroneamente na Filial 1
+    const cxAntes = await conn.queryRaw(`SELECT filial_id, endereco, status FROM estoque_caixas WHERE ean_caixa = '0025767468009999'`)
+    assert.equal(cxAntes[0].filial_id, filial1Id)
+
+    // 5. Executar Corrigir Filial: mover devolucao da Filial 1 -> Filial 2 (endereco 1R-01-1)
+    const corrRes = await app.inject({
+      method: 'POST',
+      url: `/api/devolucoes/${devId}/corrigir-filial`,
+      headers: headersF1,
+      payload: {
+        filial_destino_id: filial2Id,
+        endereco_destino: '1R-01-1',
+      },
+    })
+    assert.equal(corrRes.statusCode, 200, corrRes.body)
+    assert.equal(corrRes.json().caixas_movidas, 1)
+
+    // 6. Verificar transferencia completa em estoque_caixas, estoque_posicao e GET /api/devolucoes
+    const cxDepois = await conn.queryRaw(`SELECT filial_id, endereco, status FROM estoque_caixas WHERE ean_caixa = '0025767468009999'`)
+    assert.equal(cxDepois[0].filial_id, filial2Id)
+    assert.equal(cxDepois[0].endereco, '1R-01-1')
+    assert.equal(cxDepois[0].status, 'DISPONIVEL')
+
+    const posF1 = await conn.queryRaw(`SELECT COALESCE(SUM(qtd_caixas), 0) AS cx FROM estoque_posicao WHERE filial_id = '${filial1Id}' AND produto_id = '${paId}'`)
+    const posF2 = await conn.queryRaw(`SELECT COALESCE(SUM(qtd_caixas), 0) AS cx FROM estoque_posicao WHERE filial_id = '${filial2Id}' AND produto_id = '${paId}' AND endereco = '1R-01-1'`)
+    assert.equal(Number(posF1[0].cx), 0)
+    assert.equal(Number(posF2[0].cx), 1)
+
+    const listF1 = await app.inject({ method: 'GET', url: '/api/devolucoes', headers: headersF1 })
+    const listF2 = await app.inject({ method: 'GET', url: '/api/devolucoes', headers: headersF2 })
+    assert.equal(listF1.json().data.some((d: any) => d.id === devId), false)
+    assert.equal(listF2.json().data.some((d: any) => d.id === devId), true)
+
+    // 7. Relatorio Executivo na Filial 2 deve conter Entrada por Devolucao; na Filial 1 nao deve conter
+    const hojeBrt = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10)
+    const execF2 = await app.inject({
+      method: 'GET',
+      url: `/api/relatorios/executivo?dataInicio=${hojeBrt}&dataFim=${hojeBrt}`,
+      headers: headersF2,
+    })
+    assert.equal(execF2.statusCode, 200, execF2.body)
+    const entDevF2 = (execF2.json().entradasCaixas as any[]).find(
+      (e) => e.ean_caixa === '0025767468009999' && e.origem_operacao === 'DEVOLUCAO',
+    )
+    assert.ok(entDevF2, 'Relatorio Executivo da filial 2 deve listar a entrada por devolucao')
+    assert.equal(entDevF2.origem_tipo, 'DEVOLUCAO')
+    assert.equal(entDevF2.devolucao_codigo, 'DEV-0001')
+
+    const execF1 = await app.inject({
+      method: 'GET',
+      url: `/api/relatorios/executivo?dataInicio=${hojeBrt}&dataFim=${hojeBrt}`,
+      headers: headersF1,
+    })
+    assert.equal(execF1.statusCode, 200, execF1.body)
+    const entDevF1 = (execF1.json().entradasCaixas as any[]).find(
+      (e) => e.ean_caixa === '0025767468009999' && e.origem_operacao === 'DEVOLUCAO',
+    )
+    assert.equal(entDevF1, undefined, 'Relatorio Executivo da filial 1 nao deve conter a devolucao transferida')
+  } finally {
+    await app.close()
+    await conn.close()
+  }
+})

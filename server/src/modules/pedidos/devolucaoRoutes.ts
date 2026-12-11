@@ -1,10 +1,13 @@
 import type { FastifyInstance } from 'fastify'
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm'
 import type { DbConnection } from '../../db/client.js'
 import {
   devolucaoItens,
   devolucoes,
+  empresas,
   estoqueCaixas,
+  filiais,
+  movimentacoesLog,
   pedidos,
   pedidosItens,
   pendenciasSetor,
@@ -46,6 +49,7 @@ async function localizarUltimoEmbarqueCaixa(
   const [vinculo] = await db
     .select({
       romaneio_id: romaneios.id,
+      romaneio_filial_id: romaneios.filialId,
       romaneio_codigo: romaneios.codigo,
       romaneio_status: romaneios.status,
       expedido_at: romaneios.expedidoAt,
@@ -77,6 +81,7 @@ async function localizarUltimoEmbarqueCaixa(
     pedido_codigo: vinculo?.pedido_codigo || '',
     pedido_titulo: vinculo?.pedido_titulo || '',
     romaneio_id: vinculo?.romaneio_id || null,
+    romaneio_filial_id: vinculo?.romaneio_filial_id || null,
     romaneio_codigo: vinculo?.romaneio_codigo || '',
     cliente_nome: vinculo?.pedido_cliente || vinculo?.romaneio_cliente || '',
     expedido_at: vinculo?.expedido_at || null,
@@ -166,6 +171,23 @@ export function registerDevolucaoRoutes(app: FastifyInstance, conn: DbConnection
 
       const origem = await localizarUltimoEmbarqueCaixa(conn.db, ctx.tenantId, cx.id, cx.produto_id)
       const precoUnit = origem.preco_unitario > 0 ? origem.preco_unitario : toNum(cx.valor_unitario, 0)
+      const filialOrigemId = origem.romaneio_filial_id || cx.filial_id || null
+      let filialOrigemLabel = ''
+      if (filialOrigemId) {
+        const [filRow] = await conn.db
+          .select({
+            filCodigo: filiais.codigo,
+            filNome: filiais.nome,
+            empCodigo: empresas.codigo,
+          })
+          .from(filiais)
+          .leftJoin(empresas, eq(empresas.id, filiais.empresaId))
+          .where(and(eq(filiais.tenantId, ctx.tenantId), eq(filiais.id, filialOrigemId)))
+          .limit(1)
+        if (filRow) {
+          filialOrigemLabel = `${filRow.empCodigo || '1'}/${filRow.filCodigo || '1'} — ${filRow.filNome}`
+        }
+      }
 
       return {
         success: true,
@@ -181,6 +203,9 @@ export function registerDevolucaoRoutes(app: FastifyInstance, conn: DbConnection
           romaneio_codigo: origem.romaneio_codigo,
           cliente_nome: origem.cliente_nome,
           expedido_at: origem.expedido_at,
+          filial_origem_id: filialOrigemId,
+          filial_origem_label: filialOrigemLabel,
+          filial_divergente: Boolean(filialOrigemId && String(filialOrigemId) !== String(ctx.filialId)),
         },
       }
     },
@@ -877,6 +902,200 @@ export function registerDevolucaoRoutes(app: FastifyInstance, conn: DbConnection
       })
 
       return { success: true, ...resLib }
+    },
+  )
+
+  // Transfere uma devolução lançada por engano na filial errada para a filial correta
+  app.post(
+    '/api/devolucoes/:id/corrigir-filial',
+    { preHandler: requirePermission(PERM_DEV_FISCAL, { write: true, bloquearCliente: true }) },
+    async (req) => {
+      const ctx = req.authCtx!
+      const devId = parseUuidOrBadRequest((req.params as { id: string }).id, 'devolucao_id')
+      const body = (req.body || {}) as {
+        filial_destino_id?: string
+        endereco_destino?: string
+      }
+      const filialDestinoId = parseUuidOrBadRequest(body.filial_destino_id || '', 'filial_destino_id')
+
+      const [dev] = await conn.db
+        .select()
+        .from(devolucoes)
+        .where(
+          and(
+            eq(devolucoes.id, devId),
+            eq(devolucoes.tenantId, ctx.tenantId),
+            eq(devolucoes.filialId, ctx.filialId),
+          ),
+        )
+        .limit(1)
+
+      if (!dev) {
+        throw new HttpError(404, 'Devolução não encontrada nesta filial.')
+      }
+      if (filialDestinoId === dev.filialId) {
+        throw new HttpError(400, 'Selecione uma filial de destino diferente da filial atual.')
+      }
+
+      const [filDest] = await conn.db
+        .select({
+          id: filiais.id,
+          codigo: filiais.codigo,
+          nome: filiais.nome,
+          ativo: filiais.ativo,
+          empCodigo: empresas.codigo,
+        })
+        .from(filiais)
+        .leftJoin(empresas, eq(empresas.id, filiais.empresaId))
+        .where(and(eq(filiais.tenantId, ctx.tenantId), eq(filiais.id, filialDestinoId)))
+        .limit(1)
+
+      if (!filDest || filDest.ativo !== 1) {
+        throw new HttpError(404, 'Filial de destino não encontrada ou inativa.')
+      }
+
+      const [filOrig] = await conn.db
+        .select({
+          codigo: filiais.codigo,
+          nome: filiais.nome,
+          empCodigo: empresas.codigo,
+        })
+        .from(filiais)
+        .leftJoin(empresas, eq(empresas.id, filiais.empresaId))
+        .where(and(eq(filiais.tenantId, ctx.tenantId), eq(filiais.id, dev.filialId)))
+        .limit(1)
+
+      const labelOrig = filOrig ? `${filOrig.empCodigo || '1'}/${filOrig.codigo || '1'} — ${filOrig.nome}` : dev.filialId
+      const labelDest = `${filDest.empCodigo || '1'}/${filDest.codigo || '1'} — ${filDest.nome}`
+
+      const itens = await conn.db
+        .select()
+        .from(devolucaoItens)
+        .where(and(eq(devolucaoItens.tenantId, ctx.tenantId), eq(devolucaoItens.devolucaoId, dev.id)))
+
+      const enderecoDestino = String(body.endereco_destino || dev.enderecoDestino || 'REC').trim().toUpperCase() || 'REC'
+      const caixaIds = Array.from(new Set(itens.map((i) => i.caixaId).filter(Boolean)))
+      const prodIds = Array.from(new Set(itens.map((i) => i.produtoId).filter(Boolean)))
+
+      const caixasAtuais =
+        caixaIds.length > 0
+          ? await conn.db
+              .select()
+              .from(estoqueCaixas)
+              .where(and(eq(estoqueCaixas.tenantId, ctx.tenantId), inArray(estoqueCaixas.id, caixaIds)))
+          : []
+
+      for (const cx of caixasAtuais) {
+        if (cx.filialId !== dev.filialId) {
+          throw new HttpError(
+            409,
+            `A caixa ${cx.eanCaixa} já não está mais vinculada à filial de origem desta devolução.`,
+          )
+        }
+        if (cx.status !== 'DISPONIVEL' && cx.status !== 'BLOQUEADO') {
+          throw new HttpError(
+            409,
+            `A caixa ${cx.eanCaixa} já está com status "${cx.status}" e não pode ser transferida automaticamente de filial.`,
+          )
+        }
+      }
+
+      await conn.db.transaction(async (tx) => {
+        await assertEnderecosNaoBloqueados(tx, ctx.tenantId, filialDestinoId, [enderecoDestino])
+
+        await tx
+          .update(devolucoes)
+          .set({
+            filialId: filialDestinoId,
+            enderecoDestino,
+          })
+          .where(eq(devolucoes.id, dev.id))
+
+        const endsAntigos = Array.from(
+          new Set([dev.enderecoDestino, ...caixasAtuais.map((c) => c.endereco)].filter(Boolean)),
+        ) as string[]
+
+        if (caixaIds.length > 0) {
+          await tx
+            .update(estoqueCaixas)
+            .set({
+              filialId: filialDestinoId,
+              endereco: enderecoDestino,
+              paleteId: null,
+              updatedAt: new Date(),
+            })
+            .where(and(eq(estoqueCaixas.tenantId, ctx.tenantId), inArray(estoqueCaixas.id, caixaIds)))
+        }
+
+        if (prodIds.length > 0) {
+          const pedTokens = Array.from(
+            new Set([
+              dev.codigo,
+              ...(dev.pedidoCodigo ? [dev.pedidoCodigo] : []),
+              ...itens.map((i) => i.pedidoCodigo).filter(Boolean),
+            ]),
+          )
+          const minDt = new Date(dev.createdAt.getTime() - 120_000)
+          const maxDt = new Date(dev.createdAt.getTime() + 120_000)
+
+          await tx
+            .update(movimentacoesLog)
+            .set({
+              filialId: filialDestinoId,
+              enderecoDestino,
+            })
+            .where(
+              and(
+                eq(movimentacoesLog.tenantId, ctx.tenantId),
+                eq(movimentacoesLog.filialId, dev.filialId),
+                eq(movimentacoesLog.tipo, 'DEVOLUCAO'),
+                inArray(movimentacoesLog.produtoId, prodIds),
+                gte(movimentacoesLog.dataHora, minDt),
+                lte(movimentacoesLog.dataHora, maxDt),
+                or(...pedTokens.map((tok) => eq(movimentacoesLog.numPedido, tok))),
+              ),
+            )
+        }
+
+        await tx
+          .update(pendenciasSetor)
+          .set({ filialId: filialDestinoId })
+          .where(
+            and(
+              eq(pendenciasSetor.tenantId, ctx.tenantId),
+              eq(pendenciasSetor.filialId, dev.filialId),
+              eq(pendenciasSetor.referenciaTabela, 'devolucoes'),
+              eq(pendenciasSetor.referenciaId, dev.id),
+            ),
+          )
+
+        for (const cx of caixasAtuais) {
+          await registrarHistoricoCaixa(tx, {
+            tenantId: ctx.tenantId,
+            caixaId: cx.id,
+            eanCaixa: cx.eanCaixa,
+            operacao: 'CORRECAO_FILIAL_DEVOLUCAO',
+            detalhes: `Devolução ${dev.codigo} corrigida da filial ${labelOrig} para ${labelDest} (${enderecoDestino})`,
+            operadorNome: ctx.operador.nome,
+          })
+        }
+
+        if (endsAntigos.length > 0) {
+          await recalcularPosicaoEnderecos(tx, ctx.tenantId, dev.filialId, endsAntigos)
+        }
+        await recalcularPosicaoEnderecos(tx, ctx.tenantId, filialDestinoId, [enderecoDestino])
+      })
+
+      return {
+        success: true,
+        devolucao_id: dev.id,
+        codigo: dev.codigo,
+        filial_origem_id: dev.filialId,
+        filial_destino_id: filialDestinoId,
+        filial_destino_label: labelDest,
+        endereco_destino: enderecoDestino,
+        caixas_movidas: caixasAtuais.length,
+      }
     },
   )
 }
