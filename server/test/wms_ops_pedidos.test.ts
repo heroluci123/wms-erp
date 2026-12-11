@@ -1984,7 +1984,7 @@ test('WMS Parte 2J: Devolucao resiste a sequencia ean_sequencias dessincronizada
   }
 })
 
-test('WMS Parte 2K: Alerta filial divergente + Corrigir Filial da Devolucao (1/1 -> 1/2) + Relatorio Executivo Entrada por Devolucao', async () => {
+test('WMS Parte 2K: Trava rigida contra devolucao em outra filial (409) + Entrada por Devolucao no Relatorio Executivo', async () => {
   const { conn, app, headers, paId, taraId, clienteId } = await setupBaseApp()
   try {
     // 1. Descobrir filial 1 e criar filial 2 (1/2)
@@ -2111,17 +2111,16 @@ test('WMS Parte 2K: Alerta filial divergente + Corrigir Filial da Devolucao (1/1
       200,
     )
 
-    // 3. Consultar caixa para devolucao estando logado na Filial 1 -> deve alertar filial_divergente = true
+    // 3. Tentar bipar na Filial 1 -> deve bloquear com 409 informando a filial correta (1/2)
     const buscaDiv = await app.inject({
       method: 'GET',
       url: '/api/devolucoes/buscar-caixa?ean=0025767468009999',
       headers: headersF1,
     })
-    assert.equal(buscaDiv.statusCode, 200, buscaDiv.body)
-    assert.equal(buscaDiv.json().caixa.filial_divergente, true)
-    assert.equal(buscaDiv.json().caixa.filial_origem_id, filial2Id)
+    assert.equal(buscaDiv.statusCode, 409, buscaDiv.body)
+    assert.match(buscaDiv.json().error, /1\/2|expe/i)
 
-    // 4. Registrar devolucao por engano na Filial 1
+    // 4. Tentar gravar devolucao na Filial 1 -> tambem deve bloquear com 409 e manter caixa EXPEDIDA na Filial 2
     const devErrada = await app.inject({
       method: 'POST',
       url: '/api/devolucoes',
@@ -2133,43 +2132,45 @@ test('WMS Parte 2K: Alerta filial divergente + Corrigir Filial da Devolucao (1/1
         endereco_destino: 'A-01-01',
       },
     })
-    assert.equal(devErrada.statusCode, 201, devErrada.body)
-    const devId = devErrada.json().id as string
+    assert.equal(devErrada.statusCode, 409, devErrada.body)
 
-    // Confirmar que a caixa foi parar erroneamente na Filial 1
-    const cxAntes = await conn.queryRaw(`SELECT filial_id, endereco, status FROM estoque_caixas WHERE ean_caixa = '0025767468009999'`)
-    assert.equal(cxAntes[0].filial_id, filial1Id)
+    const cxIntacta = await conn.queryRaw(`SELECT filial_id, status FROM estoque_caixas WHERE ean_caixa = '0025767468009999'`)
+    assert.equal(cxIntacta[0].filial_id, filial2Id)
+    assert.equal(cxIntacta[0].status, 'SAIDA')
 
-    // 5. Executar Corrigir Filial: mover devolucao da Filial 1 -> Filial 2 (endereco 1R-01-1)
-    const corrRes = await app.inject({
+    // 5. Trocar para a Filial 2 -> buscar-caixa (200) e registrar devolucao (201) funcionam normalmente
+    const buscaOk = await app.inject({
+      method: 'GET',
+      url: '/api/devolucoes/buscar-caixa?ean=0025767468009999',
+      headers: headersF2,
+    })
+    assert.equal(buscaOk.statusCode, 200, buscaOk.body)
+
+    const devOk = await app.inject({
       method: 'POST',
-      url: `/api/devolucoes/${devId}/corrigir-filial`,
-      headers: headersF1,
+      url: '/api/devolucoes',
+      headers: headersF2,
       payload: {
-        filial_destino_id: filial2Id,
+        eans: ['0025767468009999'],
+        motivo: 'DIVERGENCIA_PEDIDO',
+        acao_estoque: 'DISPONIVEL',
         endereco_destino: '1R-01-1',
       },
     })
-    assert.equal(corrRes.statusCode, 200, corrRes.body)
-    assert.equal(corrRes.json().caixas_movidas, 1)
+    assert.equal(devOk.statusCode, 201, devOk.body)
+    const devId = devOk.json().id as string
 
-    // 6. Verificar transferencia completa em estoque_caixas, estoque_posicao e GET /api/devolucoes
     const cxDepois = await conn.queryRaw(`SELECT filial_id, endereco, status FROM estoque_caixas WHERE ean_caixa = '0025767468009999'`)
     assert.equal(cxDepois[0].filial_id, filial2Id)
     assert.equal(cxDepois[0].endereco, '1R-01-1')
     assert.equal(cxDepois[0].status, 'DISPONIVEL')
-
-    const posF1 = await conn.queryRaw(`SELECT COALESCE(SUM(qtd_caixas), 0) AS cx FROM estoque_posicao WHERE filial_id = '${filial1Id}' AND produto_id = '${paId}'`)
-    const posF2 = await conn.queryRaw(`SELECT COALESCE(SUM(qtd_caixas), 0) AS cx FROM estoque_posicao WHERE filial_id = '${filial2Id}' AND produto_id = '${paId}' AND endereco = '1R-01-1'`)
-    assert.equal(Number(posF1[0].cx), 0)
-    assert.equal(Number(posF2[0].cx), 1)
 
     const listF1 = await app.inject({ method: 'GET', url: '/api/devolucoes', headers: headersF1 })
     const listF2 = await app.inject({ method: 'GET', url: '/api/devolucoes', headers: headersF2 })
     assert.equal(listF1.json().data.some((d: any) => d.id === devId), false)
     assert.equal(listF2.json().data.some((d: any) => d.id === devId), true)
 
-    // 7. Relatorio Executivo na Filial 2 deve conter Entrada por Devolucao; na Filial 1 nao deve conter
+    // 6. Relatorio Executivo na Filial 2 deve conter Entrada por Devolucao; na Filial 1 nao deve conter
     const hojeBrt = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10)
     const execF2 = await app.inject({
       method: 'GET',
@@ -2193,7 +2194,7 @@ test('WMS Parte 2K: Alerta filial divergente + Corrigir Filial da Devolucao (1/1
     const entDevF1 = (execF1.json().entradasCaixas as any[]).find(
       (e) => e.ean_caixa === '0025767468009999' && e.origem_operacao === 'DEVOLUCAO',
     )
-    assert.equal(entDevF1, undefined, 'Relatorio Executivo da filial 1 nao deve conter a devolucao transferida')
+    assert.equal(entDevF1, undefined, 'Relatorio Executivo da filial 1 nao deve conter a devolucao')
   } finally {
     await app.close()
     await conn.close()

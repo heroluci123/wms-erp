@@ -18,7 +18,6 @@ import {
   MapPin,
   X,
   Layers,
-  ArrowRightLeft,
 } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { temAlgumaPermissao } from '../utils/permissoes'
@@ -55,24 +54,12 @@ const STATUS_FISCAL_BADGE = {
 }
 
 export function Devolucao() {
-  const { operador, toastSuccess, toastError, toastWarning, confirmar, filialAtivaId, filiaisDisponiveis } = useAppStore()
+  const { operador, toastSuccess, toastError, toastWarning, confirmar, filialAtivaId } = useAppStore()
   const { submitting: salvandoForm, run: executarEnvio } = useSubmitLock()
   const podeRegistrar = temAlgumaPermissao(operador, ['devolucao', 'saida', 'expedicao', 'recebimento'])
   const podeHistoricoFiscal = temAlgumaPermissao(operador, ['devolucao_fiscal', 'pedidos', 'financeiro_pedidos'])
   const podeConsultar = podeRegistrar || podeHistoricoFiscal
   const podeTratarFiscal = podeHistoricoFiscal
-
-  const filialAtivaObj = useMemo(
-    () => (filiaisDisponiveis || []).find((f) => String(f.id) === String(filialAtivaId)) || null,
-    [filiaisDisponiveis, filialAtivaId],
-  )
-  const filialAtivaLabel = filialAtivaObj
-    ? `${filialAtivaObj.empresa_codigo || '1'}/${filialAtivaObj.codigo || '1'} — ${filialAtivaObj.nome}`
-    : ''
-  const outrasFiliais = useMemo(
-    () => (filiaisDisponiveis || []).filter((f) => String(f.id) !== String(filialAtivaId)),
-    [filiaisDisponiveis, filialAtivaId],
-  )
 
   const [aba, setAba] = useState(() => (podeRegistrar ? 'REGISTRAR' : 'HISTORICO')) // 'REGISTRAR' | 'HISTORICO'
   const [loading, setLoading] = useState(false)
@@ -109,9 +96,6 @@ export function Devolucao() {
     numero_nf_devolucao: '',
     observacoes: '',
   })
-  const [modalFilialDev, setModalFilialDev] = useState(null)
-  const [filialDestinoId, setFilialDestinoId] = useState('')
-  const [enderecoDestinoFilial, setEnderecoDestinoFilial] = useState('REC')
   const [devPrint, setDevPrint] = useState(null)
 
   const carregarLocais = useCallback(async () => {
@@ -144,6 +128,8 @@ export function Devolucao() {
   }, [filtroBusca, filtroMotivo, filtroStatusFiscal, toastError])
 
   useEffect(() => {
+    setCaixasBipadas([])
+    setErroBipagem('')
     if (podeRegistrar) {
       carregarLocais()
     }
@@ -184,17 +170,10 @@ export function Devolucao() {
         setErroBipagem(`A caixa ${cx.ean_caixa} já está na lista desta devolução.`)
       } else {
         setCaixasBipadas((prev) => [cx, ...prev])
-        if (cx.filial_divergente) {
-          toastWarning(
-            'Atenção: caixa expedida por outra filial!',
-            `Esta caixa pertence à filial ${cx.filial_origem_label || 'outra filial'}, mas você está operando na ${filialAtivaLabel || 'filial atual'}.`,
-          )
-        } else {
-          toastSuccess(
-            `Caixa bipada: ${cx.produto_descricao}`,
-            `${fmtKg(cx.peso_kg)}${cx.pedido_codigo ? ` • Pedido ${cx.pedido_codigo}` : ''}`,
-          )
-        }
+        toastSuccess(
+          `Caixa bipada: ${cx.produto_descricao}`,
+          `${fmtKg(cx.peso_kg)}${cx.pedido_codigo ? ` • Pedido ${cx.pedido_codigo}` : ''}`,
+        )
       }
       setEanInput('')
     } catch (err) {
@@ -214,17 +193,10 @@ export function Devolucao() {
     const pedidos = Array.from(new Set(caixasBipadas.map((c) => c.pedido_codigo).filter(Boolean)))
     const romaneios = Array.from(new Set(caixasBipadas.map((c) => c.romaneio_codigo).filter(Boolean)))
     const clientes = Array.from(new Set(caixasBipadas.map((c) => c.cliente_nome).filter(Boolean)))
-    const filiaisOrigemDivergentes = Array.from(
-      new Set(
-        caixasBipadas
-          .filter((c) => c.filial_origem_id && String(c.filial_origem_id) !== String(filialAtivaId))
-          .map((c) => c.filial_origem_label || String(c.filial_origem_id)),
-      ),
-    )
     const pesoTotal = caixasBipadas.reduce((s, c) => s + Number(c.peso_kg || 0), 0)
     const valorTotal = caixasBipadas.reduce((s, c) => s + Number(c.valor_estimado || 0), 0)
-    return { pedidos, romaneios, clientes, filiaisOrigemDivergentes, pesoTotal, valorTotal }
-  }, [caixasBipadas, filialAtivaId])
+    return { pedidos, romaneios, clientes, pesoTotal, valorTotal }
+  }, [caixasBipadas])
 
   useEffect(() => {
     let ativo = true
@@ -356,33 +328,6 @@ export function Devolucao() {
       await carregarHistorico()
     } catch (err) {
       toastError('Erro na tratativa fiscal', err.message)
-    }
-  }
-
-  const abrirModalFilial = (dev) => {
-    setModalFilialDev(dev)
-    setFilialDestinoId(outrasFiliais[0]?.id ? String(outrasFiliais[0].id) : '')
-    setEnderecoDestinoFilial(dev.endereco_destino || 'REC')
-  }
-
-  const handleConfirmarCorrecaoFilial = async () => {
-    if (!modalFilialDev) return
-    if (!filialDestinoId) {
-      return toastWarning('Selecione a filial', 'Escolha a filial de destino para transferir esta devolução.')
-    }
-    try {
-      const res = await devolucoesQueries.corrigirFilialDevolucao(modalFilialDev.id, {
-        filial_destino_id: filialDestinoId,
-        endereco_destino: enderecoDestinoFilial,
-      })
-      toastSuccess(
-        `Devolução ${modalFilialDev.codigo} transferida!`,
-        `${res.caixas_movidas} caixa(s) e histórico movidos para ${res.filial_destino_label} (${res.endereco_destino}).`,
-      )
-      setModalFilialDev(null)
-      await carregarHistorico()
-    } catch (err) {
-      toastError('Erro ao transferir filial da devolução', err.message)
     }
   }
 
@@ -589,30 +534,6 @@ export function Devolucao() {
           {/* Resumo automático do Pedido / Caixas Bipadas */}
           {caixasBipadas.length > 0 && (
             <>
-              {resumoLote.filiaisOrigemDivergentes.length > 0 && (
-                <div
-                  style={{
-                    padding: '12px 16px',
-                    borderRadius: 10,
-                    background: 'rgba(245, 158, 11, 0.14)',
-                    border: '1px solid rgba(245, 158, 11, 0.55)',
-                    color: '#fde68a',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    fontSize: 13,
-                  }}
-                >
-                  <AlertTriangle size={18} style={{ flexShrink: 0, color: '#fbbf24' }} />
-                  <div>
-                    <strong>Atenção à Filial Selecionada!</strong> Esta(s) caixa(s) foram expedidas pela filial{' '}
-                    <strong>{resumoLote.filiaisOrigemDivergentes.join(', ')}</strong>, mas você está operando na{' '}
-                    <strong>{filialAtivaLabel || 'filial atual'}</strong>. Se desejar que retornem para o estoque e relatórios da filial de origem,{' '}
-                    <strong>troque a filial no seletor do topo antes de finalizar</strong>!
-                  </div>
-                </div>
-              )}
-
               <div
                 style={{
                   display: 'grid',
@@ -1068,16 +989,6 @@ export function Devolucao() {
                               <Layers size={13} /> Unificar em {alvoMescla.codigo}
                             </button>
                           )}
-                          {podeTratarFiscal && outrasFiliais.length > 0 && (
-                            <button
-                              type="button"
-                              className="btn btn--secondary btn--sm"
-                              onClick={() => abrirModalFilial(dev)}
-                              title="Mover esta devolução e suas caixas para a filial correta"
-                            >
-                              <ArrowRightLeft size={13} /> Corrigir Filial
-                            </button>
-                          )}
                           {podeTratarFiscal && (
                             <button
                               type="button"
@@ -1220,79 +1131,6 @@ export function Devolucao() {
                 </button>
                 <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
                   <CheckCircle2 size={15} /> {salvandoForm ? 'Confirmando...' : 'Confirmar Baixa Fiscal'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL CORRIGIR FILIAL DA DEVOLUÇÃO */}
-      {modalFilialDev && (
-        <div
-          className="modal-overlay no-print"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 95,
-            backgroundColor: 'rgba(5, 9, 18, 0.8)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16,
-          }}
-        >
-          <div className="card" style={{ width: '100%', maxWidth: 480, padding: 20 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ArrowRightLeft size={18} /> Corrigir Filial — {modalFilialDev.codigo}
-              </h3>
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setModalFilialDev(null)}>
-                <X size={16} />
-              </button>
-            </div>
-            <p className="text-muted text-xs" style={{ marginBottom: 14, lineHeight: 1.5 }}>
-              Transfere esta devolução ({modalFilialDev.qtd_caixas} caixa(s) • {fmtKg(modalFilialDev.peso_total_kg)}) da filial{' '}
-              <strong>{filialAtivaLabel || 'atual'}</strong> para a filial correta, movendo o registro da devolução, as caixas no estoque, a movimentação e o alerta fiscal, e recalculando os saldos nas duas filiais.
-            </p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                executarEnvio(handleConfirmarCorrecaoFilial)
-              }}
-              style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-            >
-              <div>
-                <label className="form-label">Filial Correta de Destino *</label>
-                <select
-                  className="form-input"
-                  value={filialDestinoId}
-                  onChange={(e) => setFilialDestinoId(e.target.value)}
-                  required
-                >
-                  {outrasFiliais.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.empresa_codigo || '1'}/{f.codigo || '1'} — {f.nome}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="form-label">Endereço de Armazenagem na Filial Destino *</label>
-                <input
-                  className="form-input"
-                  value={enderecoDestinoFilial}
-                  onChange={(e) => setEnderecoDestinoFilial(e.target.value.toUpperCase())}
-                  placeholder="Ex: REC ou 1R-01-1"
-                  required
-                />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
-                <button type="button" className="btn btn--secondary" onClick={() => setModalFilialDev(null)}>
-                  Cancelar
-                </button>
-                <button type="submit" className="btn btn--primary" disabled={salvandoForm}>
-                  <CheckCircle2 size={15} /> {salvandoForm ? 'Transferindo...' : 'Confirmar Transferência'}
                 </button>
               </div>
             </form>
