@@ -1809,7 +1809,7 @@ export function registerInventarioRoutes(app: FastifyInstance, conn: DbConnectio
             if (!eansNormContados.has(cx.eanCaixa.trim().replace(/^0+/, ''))) {
               await tx
                 .update(estoqueCaixas)
-                .set({ endereco: 'PERDIDO', status: 'BLOQUEADO', updatedAt: new Date() })
+                .set({ endereco: 'PERDIDO', status: 'PERDIDA', updatedAt: new Date() })
                 .where(eq(estoqueCaixas.id, cx.id))
               await registrarHistoricoCaixa(tx, {
                 tenantId: ctx.tenantId,

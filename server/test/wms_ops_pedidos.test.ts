@@ -2200,3 +2200,117 @@ test('WMS Parte 2K: Trava rigida contra devolucao em outra filial (409) + Entrad
     await conn.close()
   }
 })
+
+test('WMS Parte 2L: Caixas perdidas (PERDIDA / endereco PERDIDO legado) nao aparecem em Estoque por Endereco ou consultas ativas', async () => {
+  const { conn, app, headers, mpId, taraId } = await setupBaseApp()
+  try {
+    // 1. Receber 3 caixas em A-01-01:
+    //    - 0025732128005897: sera perdida na conciliacao de inventario (deve virar PERDIDA em PERDIDO)
+    //    - 0025732129005897: simular legado antigo perdido (endereco=PERDIDO, status=BLOQUEADO)
+    //    - 0025732130005897: permanece ativa DISPONIVEL em A-01-01
+    for (const ean of ['0025732128005897', '0025732129005897', '0025732130005897']) {
+      const rec = await app.inject({
+        method: 'POST',
+        url: '/api/recebimento/caixa',
+        headers,
+        payload: {
+          ean_caixa: ean,
+          produto_id: mpId,
+          endereco: 'A-01-01',
+          data_producao: '2026-12-02',
+          validade: '2027-10-28',
+          peso_bruto_kg: 21.0,
+          tara_id: taraId,
+          tara_kg: 1.0,
+        },
+      })
+      assert.equal(rec.statusCode, 201, rec.body)
+    }
+
+    // Simular legado antigo com PERDIDO + BLOQUEADO
+    await conn.queryRaw(
+      `UPDATE estoque_caixas SET endereco = 'PERDIDO', status = 'BLOQUEADO' WHERE ean_caixa = '0025732129005897'`,
+    )
+
+    // 2. Abrir inventario na Rua A (A-01-01), contar apenas 0025732130005897 (1 cx) e zerar 0025732128005897
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/inventario',
+      headers,
+      payload: { tipo: 'Ciclico', tipo_filtro: 'Rua', identificador_filtro: 'A' },
+    })
+    assert.equal(invRes.statusCode, 201, invRes.body)
+    const invId = invRes.json().inventario_id as string
+
+    const itensRes = await app.inject({ method: 'GET', url: `/api/inventario/${invId}/itens`, headers })
+    assert.equal(itensRes.statusCode, 200)
+    const itens = itensRes.json().data as Array<any>
+
+    const contRes = await app.inject({
+      method: 'POST',
+      url: '/api/inventario/contagem-lote',
+      headers,
+      payload: {
+        inventario_id: invId,
+        contagens: itens.map((it) =>
+          it.ean_caixa === '0025732128005897'
+            ? { item_id: it.id, qtd_contada_caixas: 0, qtd_contada_kg: 0, validade_informada: it.validade }
+            : { item_id: it.id, qtd_contada_caixas: 1, qtd_contada_kg: Number(it.qtd_sistema_kg), validade_informada: it.validade },
+        ),
+      },
+    })
+    assert.equal(contRes.statusCode, 200, contRes.body)
+
+    const concRes = await app.inject({
+      method: 'POST',
+      url: `/api/inventario/${invId}/conciliar`,
+      headers,
+    })
+    assert.equal(concRes.statusCode, 200, concRes.body)
+
+    // Caixa perdida na conciliacao agora deve estar com status PERDIDA e endereco PERDIDO
+    const cxPerdida = await conn.queryRaw(
+      `SELECT endereco, status FROM estoque_caixas WHERE ean_caixa = '0025732128005897'`,
+    )
+    assert.equal(cxPerdida[0].endereco, 'PERDIDO')
+    assert.equal(cxPerdida[0].status, 'PERDIDA')
+
+    // 3. Nenhuma das duas caixas perdidas (PERDIDA ou legado BLOQUEADO em PERDIDO) pode aparecer nas consultas ativas
+    const cxsAtivasRes = await app.inject({
+      method: 'GET',
+      url: '/api/estoque/caixas?status=DISPONIVEL,RESERVADA,BLOQUEADO&limit=2000',
+      headers,
+    })
+    assert.equal(cxsAtivasRes.statusCode, 200)
+    const eansAtivos = (cxsAtivasRes.json().data as Array<any>).map((c) => c.ean_caixa)
+    assert.equal(eansAtivos.includes('0025732128005897'), false, 'Caixa PERDIDA nao deve constar em /api/estoque/caixas')
+    assert.equal(eansAtivos.includes('0025732129005897'), false, 'Caixa legado PERDIDO+BLOQUEADO nao deve constar em /api/estoque/caixas')
+    assert.equal(eansAtivos.includes('0025732130005897'), true, 'Caixa ativa deve constar em /api/estoque/caixas')
+
+    const posRes = await app.inject({ method: 'GET', url: '/api/estoque/posicoes?incluirInsumos=all', headers })
+    assert.equal(posRes.statusCode, 200)
+    assert.equal(
+      (posRes.json().data as Array<any>).some((p) => String(p.endereco || '').toUpperCase() === 'PERDIDO'),
+      false,
+    )
+
+    const consEndRes = await app.inject({ method: 'GET', url: `/api/consulta/enderecos/${mpId}`, headers })
+    assert.equal(consEndRes.statusCode, 200)
+    assert.equal(
+      (consEndRes.json().data as Array<any>).some((e) => String(e.endereco || '').toUpperCase() === 'PERDIDO'),
+      false,
+    )
+
+    const consTotRes = await app.inject({ method: 'GET', url: `/api/consulta/consolidado?produto_id=${mpId}`, headers })
+    assert.equal(consTotRes.statusCode, 200)
+    assert.equal(Number(consTotRes.json().data[0]?.total_kg || 0), 20)
+
+    // 4. Rastreabilidade individual por EAN continua funcionando
+    const rastRes = await app.inject({ method: 'GET', url: '/api/estoque/caixa/0025732128005897', headers })
+    assert.equal(rastRes.statusCode, 200)
+    assert.equal(rastRes.json().data.status, 'PERDIDA')
+  } finally {
+    await app.close()
+    await conn.close()
+  }
+})

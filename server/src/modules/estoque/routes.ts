@@ -95,6 +95,8 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
       }
       if (q.endereco) {
         conds.push(eq(estoquePosicao.endereco, q.endereco.trim().toUpperCase()))
+      } else {
+        conds.push(sql`UPPER(COALESCE(${estoquePosicao.endereco}, '')) NOT IN ('PERDIDO', 'EXPEDICAO', 'SAIDA')`)
       }
       if (q.produto_id) {
         conds.push(eq(estoquePosicao.produtoId, parseUuidOrBadRequest(q.produto_id, 'produto_id')))
@@ -202,6 +204,8 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
         } else {
           conds.push(eq(estoqueCaixas.endereco, endFilt))
         }
+      } else if (query.status !== 'TODOS') {
+        conds.push(sql`UPPER(COALESCE(${estoqueCaixas.endereco}, '')) NOT IN ('PERDIDO', 'EXPEDICAO', 'SAIDA')`)
       }
       if (query.produto_id) {
         conds.push(eq(estoqueCaixas.produtoId, parseUuidOrBadRequest(query.produto_id, 'produto_id')))
@@ -3246,6 +3250,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
             eq(estoqueCaixas.produtoId, produtoId),
             sql`${estoqueCaixas.status} IN ('DISPONIVEL', 'RESERVADA', 'BLOQUEADO')`,
             sql`COALESCE(${estoqueCaixas.endereco}, '') != ''`,
+            sql`UPPER(COALESCE(${estoqueCaixas.endereco}, '')) NOT IN ('PERDIDO', 'EXPEDICAO', 'SAIDA')`,
           ),
         )
         .groupBy(estoqueCaixas.endereco)
@@ -3266,6 +3271,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
             eq(estoquePosicao.filialId, ctx.filialId),
             eq(estoquePosicao.produtoId, produtoId),
             sql`(${estoquePosicao.qtdCaixas} > 0 OR ${estoquePosicao.qtdKg} > 0)`,
+            sql`UPPER(COALESCE(${estoquePosicao.endereco}, '')) NOT IN ('PERDIDO', 'EXPEDICAO', 'SAIDA')`,
           ),
         )
         .groupBy(estoquePosicao.endereco)
@@ -3377,6 +3383,7 @@ export function registerEstoqueRoutes(app: FastifyInstance, conn: DbConnection):
             eq(estoqueCaixas.tenantId, ctx.tenantId),
             eq(estoqueCaixas.filialId, ctx.filialId),
             sql`${estoqueCaixas.status} IN ('DISPONIVEL', 'RESERVADA', 'BLOQUEADO')`,
+            sql`UPPER(COALESCE(${estoqueCaixas.endereco}, '')) NOT IN ('PERDIDO', 'EXPEDICAO', 'SAIDA')`,
             prodFilter,
           ),
         )
