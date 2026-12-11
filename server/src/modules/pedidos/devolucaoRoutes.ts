@@ -384,18 +384,26 @@ export function registerDevolucaoRoutes(app: FastifyInstance, conn: DbConnection
       const result = await conn.db.transaction(async (tx) => {
         await assertEnderecosNaoBloqueados(tx, ctx.tenantId, ctx.filialId, [enderecoDestino])
 
+        const eansSemZero = eansRaw.map((e) => e.replace(/^0+/, '') || e)
         const lockRes = await tx.execute(sql`
           SELECT ec.*, p.codigo AS produto_codigo, p.descricao AS produto_descricao, p.valor_unitario AS prod_valor_unitario
           FROM estoque_caixas ec
           JOIN produtos p ON p.id = ec.produto_id
           WHERE ec.tenant_id = ${ctx.tenantId}
-            AND ec.ean_caixa IN (${sql.join(eansRaw.map((e) => sql`${e}`), sql`, `)})
+            AND (
+              ec.ean_caixa IN (${sql.join(eansRaw.map((e) => sql`${e}`), sql`, `)})
+              OR LTRIM(ec.ean_caixa, '0') IN (${sql.join(eansSemZero.map((e) => sql`${e}`), sql`, `)})
+            )
           FOR UPDATE OF ec
         `)
 
-        const foundMap = new Map(
-          lockRes.rows.map((r: any) => [String(r.ean_caixa), r]),
-        )
+        const foundMap = new Map<string, Record<string, any>>()
+        for (const row of lockRes.rows as Array<Record<string, any>>) {
+          const eanDb = String(row.ean_caixa || '')
+          foundMap.set(eanDb, row)
+          const semZero = eanDb.replace(/^0+/, '') || eanDb
+          if (!foundMap.has(semZero)) foundMap.set(semZero, row)
+        }
 
         const resolvidas: Array<{
           caixaId: string
@@ -417,7 +425,8 @@ export function registerDevolucaoRoutes(app: FastifyInstance, conn: DbConnection
         }> = []
 
         for (const ean of eansRaw) {
-          const cx = foundMap.get(ean) as Record<string, any> | undefined
+          const semZero = ean.replace(/^0+/, '') || ean
+          const cx = foundMap.get(ean) || foundMap.get(semZero)
           if (!cx) {
             throw new HttpError(404, `Caixa "${ean}" não encontrada no sistema.`)
           }

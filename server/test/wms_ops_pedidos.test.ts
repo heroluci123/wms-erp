@@ -1800,3 +1800,186 @@ test('WMS Parte 2I: Saldo disponivel p/ OP e Pedido desconta reservas de OPs abe
     await conn.close()
   }
 })
+
+test('WMS Parte 2J: Devolucao resiste a sequencia ean_sequencias dessincronizada e mantem trava p/ nao expedidas', async () => {
+  const { conn, app, headers, paId, taraId, clienteId } = await setupBaseApp()
+  try {
+    // 1. Estocar 2 caixas: uma fica DISPONIVEL, outra sera expedida
+    for (const ean of ['0025767468003126', '0025767469003126']) {
+      const rec = await app.inject({
+        method: 'POST',
+        url: '/api/recebimento/caixa',
+        headers,
+        payload: {
+          ean_caixa: ean,
+          produto_id: paId,
+          endereco: 'A-01-01',
+          data_producao: '2026-12-04',
+          validade: '2027-12-04',
+          peso_bruto_kg: 27.64,
+          tara_id: taraId,
+          tara_kg: 1.0,
+          qtd_pecas: 4,
+        },
+      })
+      assert.equal(rec.statusCode, 201, rec.body)
+    }
+
+    // 2. Criar Pedido, separar, conferir e expedir apenas a primeira caixa
+    const pedRes = await app.inject({
+      method: 'POST',
+      url: '/api/pedidos',
+      headers,
+      payload: {
+        titulo: 'Beef Cont Test Devolucao',
+        cliente_id: clienteId,
+        cliente: 'BEEF CONTAINER LIMITADA',
+        previsao_entrega: '2026-12-11',
+        liberar: true,
+        itens: [{ produto_id: paId, qtd_kg_solicitada: 26.64, preco_unitario: 68.25 }],
+      },
+    })
+    assert.equal(pedRes.statusCode, 201, pedRes.body)
+    const pedidoId = pedRes.json().id as string
+
+    const iniRes = await app.inject({
+      method: 'POST',
+      url: `/api/saida/iniciar-pedido/${pedidoId}`,
+      headers,
+    })
+    assert.equal(iniRes.statusCode, 200, iniRes.body)
+    const romId = iniRes.json().romaneio.id as string
+
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/romaneios/${romId}/caixa`,
+          headers,
+          payload: { ean_caixa: '0025767468003126', confirmarExcesso: true },
+        })
+      ).statusCode,
+      200,
+    )
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/romaneios/${romId}/finalizar-montagem`,
+          headers,
+        })
+      ).statusCode,
+      200,
+    )
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/romaneios/${romId}/conferir`,
+          headers,
+          payload: { codigo: '0025767468003126' },
+        })
+      ).statusCode,
+      200,
+    )
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/romaneios/${romId}/expedir`,
+          headers,
+        })
+      ).statusCode,
+      200,
+    )
+
+    // 3. Trava: caixa ainda DISPONIVEL (nao expedida) NAO pode ser devolvida -> 409
+    const tentativaNaoExp = await app.inject({
+      method: 'POST',
+      url: '/api/devolucoes',
+      headers,
+      payload: {
+        eans: ['0025767469003126'],
+        motivo: 'DIVERGENCIA_PEDIDO',
+        acao_estoque: 'DISPONIVEL',
+        endereco_destino: 'A-01-01',
+      },
+    })
+    assert.equal(tentativaNaoExp.statusCode, 409)
+
+    // 4. Simular cenario real de DEV-0001 ja existente na tabela devolucoes com ean_sequencias DEVOLUCAO ausente/zerado
+    const devSeed = await app.inject({
+      method: 'POST',
+      url: '/api/devolucoes',
+      headers,
+      payload: {
+        eans: ['0025767468003126'],
+        motivo: 'DIVERGENCIA_PEDIDO',
+        acao_estoque: 'DISPONIVEL',
+        endereco_destino: 'A-01-01',
+      },
+    })
+    assert.equal(devSeed.statusCode, 201, devSeed.body)
+    assert.equal(devSeed.json().codigo, 'DEV-0001')
+
+    // Apagar a linha de sequencia DEVOLUCAO para simular dessincronizacao (proximo nextSequenceNumber tentaria DEV-0001 de novo)
+    await conn.queryRaw(`DELETE FROM ean_sequencias WHERE chave = 'DEVOLUCAO'`)
+
+    // Expedir a segunda caixa e tentar devolver mesmo com a sequencia DEVOLUCAO apagada -> deve gerar DEV-0002 sem 409!
+    const ped2Res = await app.inject({
+      method: 'POST',
+      url: '/api/pedidos',
+      headers,
+      payload: {
+        titulo: 'Beef Cont Test Devolucao 2',
+        cliente_id: clienteId,
+        liberar: true,
+        itens: [{ produto_id: paId, qtd_kg_solicitada: 26.64, preco_unitario: 68.25 }],
+      },
+    })
+    assert.equal(ped2Res.statusCode, 201, ped2Res.body)
+    const rom2Id = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/saida/iniciar-pedido/${ped2Res.json().id}`,
+        headers,
+      })
+    ).json().romaneio.id as string
+
+    await app.inject({
+      method: 'POST',
+      url: `/api/romaneios/${rom2Id}/caixa`,
+      headers,
+      payload: { ean_caixa: '0025767469003126', confirmarExcesso: true },
+    })
+    await app.inject({ method: 'POST', url: `/api/romaneios/${rom2Id}/finalizar-montagem`, headers })
+    await app.inject({
+      method: 'POST',
+      url: `/api/romaneios/${rom2Id}/conferir`,
+      headers,
+      payload: { codigo: '0025767469003126' },
+    })
+    assert.equal(
+      (await app.inject({ method: 'POST', url: `/api/romaneios/${rom2Id}/expedir`, headers })).statusCode,
+      200,
+    )
+
+    // Devolver sem zeros a esquerda tambem deve funcionar e gerar DEV-0002!
+    const dev2Res = await app.inject({
+      method: 'POST',
+      url: '/api/devolucoes',
+      headers,
+      payload: {
+        eans: ['25767469003126'],
+        motivo: 'DIVERGENCIA_PEDIDO',
+        acao_estoque: 'DISPONIVEL',
+        endereco_destino: 'A-01-01',
+      },
+    })
+    assert.equal(dev2Res.statusCode, 201, dev2Res.body)
+    assert.equal(dev2Res.json().codigo, 'DEV-0002')
+  } finally {
+    await app.close()
+    await conn.close()
+  }
+})

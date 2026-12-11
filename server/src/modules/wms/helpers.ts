@@ -2,22 +2,36 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import type { DbConnection } from '../../db/client.js'
 import {
   caixasHistorico,
+  comprasCotacoes,
+  desmembramentosVinculos,
+  devolucoes,
   eanSequencias,
+  embarques,
   estoqueCaixas,
   estoquePosicao,
+  etiquetasAcougue,
   filiais,
+  financeiroTitulos,
+  interunidadesMovimentacoes,
   inventarioItens,
   inventarios,
+  mapasProducao,
   movimentacoesLog,
   naturezasOperacao,
   ordensProducao,
   paletes,
+  pdvCaixas,
+  pdvVendas,
   pedidos,
+  pedidosCompra,
+  perdasRegistro,
   produtos,
+  recebimentos,
   romaneios,
   tabelasPreco,
   taras,
   tenants,
+  varejoInventarios,
 } from '../../db/schema/index.js'
 import { HttpError } from '../../middlewares/auth.js'
 import { uuidv7 } from '../../utils/uuid.js'
@@ -292,52 +306,89 @@ export async function gerarCodigoDocumento(
   prefix: string,
   pad = 4,
 ): Promise<string> {
+  const fontPorChave = {
+    PALETE: { table: paletes, tenantCol: paletes.tenantId, codeCol: paletes.codigo },
+    PEDIDO: { table: pedidos, tenantCol: pedidos.tenantId, codeCol: pedidos.codigo },
+    ROMANEIO: { table: romaneios, tenantCol: romaneios.tenantId, codeCol: romaneios.codigo },
+    OP: { table: ordensProducao, tenantCol: ordensProducao.tenantId, codeCol: ordensProducao.codigo },
+    DESM: {
+      table: desmembramentosVinculos,
+      tenantCol: desmembramentosVinculos.tenantId,
+      codeCol: desmembramentosVinculos.codigoOperacao,
+    },
+    PEDIDO_COMPRA: {
+      table: pedidosCompra,
+      tenantCol: pedidosCompra.tenantId,
+      codeCol: pedidosCompra.codigo,
+    },
+    RECEBIMENTO: {
+      table: recebimentos,
+      tenantCol: recebimentos.tenantId,
+      codeCol: recebimentos.codigo,
+    },
+    MAPA_PRODUCAO: {
+      table: mapasProducao,
+      tenantCol: mapasProducao.tenantId,
+      codeCol: mapasProducao.codigo,
+    },
+    EMBARQUE: { table: embarques, tenantCol: embarques.tenantId, codeCol: embarques.codigo },
+    DEVOLUCAO: { table: devolucoes, tenantCol: devolucoes.tenantId, codeCol: devolucoes.codigo },
+    FIN_PAGAR: {
+      table: financeiroTitulos,
+      tenantCol: financeiroTitulos.tenantId,
+      codeCol: financeiroTitulos.codigo,
+    },
+    FIN_RECEBER: {
+      table: financeiroTitulos,
+      tenantCol: financeiroTitulos.tenantId,
+      codeCol: financeiroTitulos.codigo,
+    },
+    INTERUNIDADES: {
+      table: interunidadesMovimentacoes,
+      tenantCol: interunidadesMovimentacoes.tenantId,
+      codeCol: interunidadesMovimentacoes.codigo,
+    },
+    VAREJO_INV: {
+      table: varejoInventarios,
+      tenantCol: varejoInventarios.tenantId,
+      codeCol: varejoInventarios.codigo,
+    },
+    PDV_CAIXA: { table: pdvCaixas, tenantCol: pdvCaixas.tenantId, codeCol: pdvCaixas.codigo },
+    PDV_VENDA: { table: pdvVendas, tenantCol: pdvVendas.tenantId, codeCol: pdvVendas.codigo },
+    ETQ_ACOUGUE: {
+      table: etiquetasAcougue,
+      tenantCol: etiquetasAcougue.tenantId,
+      codeCol: etiquetasAcougue.codigoEtiqueta,
+    },
+    TABELA_PRECO: {
+      table: tabelasPreco,
+      tenantCol: tabelasPreco.tenantId,
+      codeCol: tabelasPreco.codigo,
+    },
+    COTACAO_COMPRA: {
+      table: comprasCotacoes,
+      tenantCol: comprasCotacoes.tenantId,
+      codeCol: comprasCotacoes.codigo,
+    },
+    PERDA_ESTOQUE: {
+      table: perdasRegistro,
+      tenantCol: perdasRegistro.tenantId,
+      codeCol: perdasRegistro.codigo,
+    },
+  } as const
+
   let maxAtual = 0
-  if (
-    chave === 'PEDIDO' ||
-    chave === 'ROMANEIO' ||
-    chave === 'OP' ||
-    chave === 'PALETE' ||
-    chave === 'TABELA_PRECO'
-  ) {
-    let rows: Array<{ codigo: string }> = []
-    if (chave === 'PEDIDO') {
-      rows = await tx
-        .select({ codigo: pedidos.codigo })
-        .from(pedidos)
-        .where(eq(pedidos.tenantId, tenantId))
-        .orderBy(desc(pedidos.createdAt))
-        .limit(20)
-    } else if (chave === 'ROMANEIO') {
-      rows = await tx
-        .select({ codigo: romaneios.codigo })
-        .from(romaneios)
-        .where(eq(romaneios.tenantId, tenantId))
-        .orderBy(desc(romaneios.createdAt))
-        .limit(20)
-    } else if (chave === 'OP') {
-      rows = await tx
-        .select({ codigo: ordensProducao.codigo })
-        .from(ordensProducao)
-        .where(eq(ordensProducao.tenantId, tenantId))
-        .orderBy(desc(ordensProducao.createdAt))
-        .limit(20)
-    } else if (chave === 'TABELA_PRECO') {
-      rows = await tx
-        .select({ codigo: tabelasPreco.codigo })
-        .from(tabelasPreco)
-        .where(eq(tabelasPreco.tenantId, tenantId))
-        .orderBy(desc(tabelasPreco.createdAt))
-        .limit(50)
-    } else {
-      rows = await tx
-        .select({ codigo: paletes.codigo })
-        .from(paletes)
-        .where(eq(paletes.tenantId, tenantId))
-        .orderBy(desc(paletes.createdAt))
-        .limit(20)
-    }
-    const re = new RegExp(`${prefix}-(\\d+)`, 'i')
+  const fonte = fontPorChave[chave]
+  if (fonte) {
+    const likePat = `${prefix}-%`
+    const rows = await tx
+      .select({ codigo: fonte.codeCol })
+      .from(fonte.table as any)
+      .where(and(eq(fonte.tenantCol, tenantId), sql`${fonte.codeCol} LIKE ${likePat}`))
+      .orderBy(sql`LENGTH(${fonte.codeCol}) DESC`, desc(fonte.codeCol))
+      .limit(30)
+
+    const re = new RegExp(`^${prefix}-(\\d+)$`, 'i')
     for (const r of rows) {
       const m = String(r.codigo || '').match(re)
       if (m) maxAtual = Math.max(maxAtual, parseInt(m[1], 10))
