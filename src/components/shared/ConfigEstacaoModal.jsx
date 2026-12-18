@@ -116,11 +116,10 @@ export function ConfigEstacaoModal({ isOpen, onClose, onSaved }) {
                 <label className="form-label">Papel Etiqueta Testeira (Caixas)</label>
                 <select
                   className="form-input"
-                  value={cfg.testeiraTamanho || 'AUTO'}
+                  value={cfg.testeiraTamanho && cfg.testeiraTamanho !== 'AUTO' ? cfg.testeiraTamanho : '100x70'}
                   onChange={(e) => setCfg((p) => ({ ...p, testeiraTamanho: e.target.value }))}
                 >
-                  <option value="AUTO">Auto (preencher 100% do papel da impressora)</option>
-                  <option value="100x70">100 × 70 mm</option>
+                  <option value="100x70">100 × 70 mm (Padrão)</option>
                   <option value="100x80">100 × 80 mm</option>
                   <option value="100x100">100 × 100 mm</option>
                   <option value="105x75">105 × 75 mm</option>

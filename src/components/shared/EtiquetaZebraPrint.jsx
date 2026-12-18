@@ -7,17 +7,17 @@ import { lerConfigEstacao, salvarConfigEstacao } from '../../utils/estacaoConfig
 import { useAppStore } from '../../store/appStore'
 
 const TESTEIRA_PRESETS = {
-  AUTO: { label: 'Auto (100% do papel)', w: 100, h: 80, autoPage: true },
-  '100x70': { label: '100 × 70 mm', w: 100, h: 70, autoPage: false },
-  '100x80': { label: '100 × 80 mm', w: 100, h: 80, autoPage: false },
-  '100x100': { label: '100 × 100 mm', w: 100, h: 100, autoPage: false },
-  '105x75': { label: '105 × 75 mm', w: 105, h: 75, autoPage: false },
+  '100x70': { label: '100 × 70 mm (Padrão)', w: 100, h: 70 },
+  '100x80': { label: '100 × 80 mm', w: 100, h: 80 },
+  '100x100': { label: '100 × 100 mm', w: 100, h: 100 },
+  '105x75': { label: '105 × 75 mm', w: 105, h: 75 },
 }
 
 function resolverConfigTesteira(override = {}) {
   const cfg = lerConfigEstacao()
-  const presetKey = override.testeiraTamanho || cfg.testeiraTamanho || 'AUTO'
-  const preset = TESTEIRA_PRESETS[presetKey] || TESTEIRA_PRESETS.AUTO
+  const rawKey = override.testeiraTamanho || cfg.testeiraTamanho || '100x70'
+  const presetKey = rawKey !== 'AUTO' && TESTEIRA_PRESETS[rawKey] ? rawKey : '100x70'
+  const preset = TESTEIRA_PRESETS[presetKey]
   const escalaRaw = Number(override.testeiraEscalaPct ?? cfg.testeiraEscalaPct ?? 100)
   const escalaPct = Number.isFinite(escalaRaw) ? Math.min(150, Math.max(90, escalaRaw)) : 100
   return { presetKey, preset, escalaPct }
@@ -232,16 +232,23 @@ function gerarBarcodeSvgHtml(ean) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     JsBarcode(svg, String(ean), {
       format: 'CODE128',
-      width: 2.3,
-      height: 48,
+      width: 2.1,
+      height: 36,
       displayValue: true,
-      fontSize: 14,
+      fontSize: 12,
       fontOptions: 'bold',
-      textMargin: 2,
+      textMargin: 1,
       margin: 2,
       background: '#ffffff',
       lineColor: '#000000',
     })
+    if (!svg.getAttribute('viewBox')) {
+      const w = parseFloat(svg.getAttribute('width') || '0')
+      const h = parseFloat(svg.getAttribute('height') || '0')
+      if (w > 0 && h > 0) {
+        svg.setAttribute('viewBox', `0 0 ${w} ${h}`)
+      }
+    }
     return svg.outerHTML
   } catch (err) {
     console.warn('JsBarcode svg error:', err)
@@ -256,16 +263,18 @@ export function montarHtmlEtiqueta100x70(etiquetas, opcoes = {}) {
   if (lista.length === 0) return ''
 
   const { preset, escalaPct } = resolverConfigTesteira(opcoes)
+  const baseW = preset.w
+  const baseH = preset.h
   const scaleFactor = Number((escalaPct / 100).toFixed(3))
-  const pageRule = preset.autoPage
-    ? '@page { margin: 0; }'
-    : `@page { size: ${preset.w}mm ${preset.h}mm; margin: 0; }`
-  const wrapWidthCss = preset.autoPage ? '100vw' : `${preset.w}mm`
-  const wrapHeightCss = preset.autoPage ? '100vh' : `${preset.h}mm`
-  const bodyZoomRule = scaleFactor !== 1 ? `zoom: ${scaleFactor};` : ''
+  const pageW = Number((baseW * scaleFactor).toFixed(2))
+  const pageH = Number((baseH * scaleFactor).toFixed(2))
+  const barcodeMaxW = baseW >= 105 ? 79 : 75
+  const barcodeH = baseH >= 80 ? 15.5 : 13.5
+  const qrSizeMm = baseH >= 80 ? 15 : 13
+  const useScale = scaleFactor !== 1
 
-  const cardsHtml = lista.map((e) => `
-    <div class="zpage">
+  const cardsHtml = lista.map((e) => {
+    const inner = `
       <div class="zlabel">
         <div class="ztop">
           <div class="ztop-left">
@@ -327,53 +336,58 @@ export function montarHtmlEtiqueta100x70(etiquetas, opcoes = {}) {
             ${e.ean_origem ? `<div class="zorig">Origem: ${escHtml(e.ean_origem)}</div>` : ''}
           </div>
           <div class="zqr-col">
-            ${gerarQrSvgHtml(e.qr_payload, 68)}
+            ${gerarQrSvgHtml(e.qr_payload, 52)}
           </div>
         </div>
-      </div>
-    </div>
-  `).join('')
+      </div>`
+    return useScale ? `<div class="zpage">${inner}</div>` : inner
+  }).join('')
 
   return `<!DOCTYPE html>
   <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <title>Etiqueta Testeira WMSphere</title>
+    <title>Etiqueta WMSphere ${baseW}x${baseH}mm</title>
     <style>
-      ${pageRule}
+      @page { size: ${pageW}mm ${pageH}mm; margin: 0; }
       * { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      html, body { width: 100%; height: 100%; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
-      body { ${bodyZoomRule} }
-      .zpage { width: ${wrapWidthCss}; height: ${wrapHeightCss}; padding: 1.2mm; page-break-after: always; break-after: page; overflow: hidden; background: #fff; }
-      .zpage:last-child { page-break-after: auto; break-after: auto; }
-      .zlabel { width: 100%; height: 100%; padding: 2mm 2.6mm; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; background: #fff; border: 1pt solid #000; border-radius: 0.8mm; }
-      .ztop { background: #000; color: #fff; padding: 1.5mm 2.4mm; border-radius: 0.8mm; display: flex; justify-content: space-between; align-items: center; gap: 2mm; flex-shrink: 0; }
-      .zbrand { font-size: 10.5pt; font-weight: 900; letter-spacing: 0.3px; line-height: 1.05; }
-      .zsub { font-size: 6.5pt; font-weight: 700; opacity: 0.92; margin-top: 0.4mm; }
-      .zselo-pill { background: #fff; color: #000; font-size: 7.5pt; font-weight: 900; padding: 0.9mm 2mm; border-radius: 0.6mm; white-space: nowrap; }
-      .zespec { text-align: center; font-size: 8.8pt; font-weight: 900; letter-spacing: 0.35px; border-bottom: 1.1pt solid #000; padding: 0.9mm 0; text-transform: uppercase; flex-shrink: 0; }
-      .zprod-row { display: flex; align-items: center; justify-content: space-between; gap: 2.2mm; padding: 0.8mm 0; flex-shrink: 0; }
-      .zprod { font-size: 13pt; font-weight: 900; line-height: 1.12; text-transform: uppercase; max-height: 11.5mm; overflow: hidden; flex: 1; }
-      .zcod-box { background: #000; color: #fff; padding: 0.9mm 2.2mm; border-radius: 0.7mm; text-align: center; flex-shrink: 0; }
-      .zcod-box span { display: block; font-size: 5.5pt; font-weight: 700; opacity: 0.88; }
-      .zcod-box strong { display: block; font-size: 11pt; font-weight: 900; font-family: 'Courier New', monospace; }
-      .zmeta-grid { display: grid; grid-template-columns: 0.95fr 0.95fr 1.25fr 0.6fr; gap: 1.2mm; border-top: 1pt solid #000; border-bottom: 1pt solid #000; padding: 1.1mm 0; flex-shrink: 0; }
+      html, body { width: ${pageW}mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
+      ${useScale ? `.zpage { width: ${pageW}mm; height: ${pageH}mm; page-break-after: always; break-after: page; overflow: hidden; background: #fff; } .zpage:last-child { page-break-after: auto; break-after: auto; }` : ''}
+      .zlabel {
+        width: ${baseW}mm; height: ${baseH}mm;
+        padding: 2mm 2.8mm 1.8mm 2.8mm;
+        display: flex; flex-direction: column; justify-content: space-between;
+        ${useScale ? `transform: scale(${scaleFactor}); transform-origin: top left;` : 'page-break-after: always; break-after: page;'}
+        overflow: hidden; background: #fff; border: 0.6pt solid #000;
+      }
+      ${useScale ? '' : '.zlabel:last-child { page-break-after: auto; break-after: auto; }'}
+      .ztop { background: #000; color: #fff; padding: 1.2mm 2mm; border-radius: 0.8mm; display: flex; justify-content: space-between; align-items: center; gap: 2mm; flex-shrink: 0; }
+      .zbrand { font-size: 8.5pt; font-weight: 900; letter-spacing: 0.3px; line-height: 1.05; }
+      .zsub { font-size: 5.5pt; font-weight: 700; opacity: 0.9; margin-top: 0.3mm; }
+      .zselo-pill { background: #fff; color: #000; font-size: 6pt; font-weight: 900; padding: 0.7mm 1.6mm; border-radius: 0.6mm; white-space: nowrap; }
+      .zespec { text-align: center; font-size: 7.4pt; font-weight: 900; letter-spacing: 0.3px; border-bottom: 1pt solid #000; padding: 0.7mm 0; margin-top: 0.6mm; text-transform: uppercase; flex-shrink: 0; }
+      .zprod-row { display: flex; align-items: center; justify-content: space-between; gap: 2mm; margin: 0.8mm 0; flex-shrink: 0; }
+      .zprod { font-size: 10.5pt; font-weight: 900; line-height: 1.1; text-transform: uppercase; max-height: 8mm; overflow: hidden; flex: 1; }
+      .zcod-box { background: #000; color: #fff; padding: 0.6mm 1.8mm; border-radius: 0.6mm; text-align: center; flex-shrink: 0; }
+      .zcod-box span { display: block; font-size: 4.8pt; font-weight: 700; opacity: 0.85; }
+      .zcod-box strong { display: block; font-size: 8.8pt; font-weight: 900; font-family: 'Courier New', monospace; }
+      .zmeta-grid { display: grid; grid-template-columns: 0.95fr 0.95fr 1.2fr 0.58fr; gap: 1mm; border-top: 0.8pt solid #000; border-bottom: 0.8pt solid #000; padding: 0.8mm 0; flex-shrink: 0; }
       .zcell { display: flex; flex-direction: column; }
-      .zlbl { font-size: 6.2pt; font-weight: 700; color: #222; }
-      .zval { font-size: 9.5pt; font-weight: 800; }
-      .zval-mono { font-family: 'Courier New', monospace; font-size: 9.8pt; font-weight: 900; }
-      .ztemp { font-size: 6.8pt; font-weight: 800; text-align: center; letter-spacing: 0.25px; flex-shrink: 0; }
-      .zpeso-strip { display: grid; grid-template-columns: 1fr 0.82fr 1.35fr; gap: 1.5mm; background: #f1f5f9; border: 1.1pt solid #000; padding: 1.1mm 2mm; flex-shrink: 0; }
-      .zpeso-item { display: flex; flex-direction: column; justify-content: center; }
-      .zpeso-item span { font-size: 6.2pt; font-weight: 700; }
-      .zpeso-item strong { font-size: 10.2pt; font-weight: 800; font-family: 'Courier New', monospace; }
-      .zpeso-liq strong { font-size: 13.5pt; font-weight: 900; }
-      .zbottom { display: flex; align-items: center; justify-content: space-between; gap: 2mm; flex: 1; min-height: 15mm; max-height: 22mm; padding-top: 0.8mm; }
-      .zbarcode-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; height: 100%; }
-      .zbarcode-col svg { width: 100%; max-width: 100%; height: 100%; max-height: 18mm; display: block; }
-      .zorig { font-size: 6pt; font-family: 'Courier New', monospace; font-weight: 700; margin-top: 0.3mm; }
-      .zqr-col { flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0.8pt solid #000; padding: 0.7mm; border-radius: 0.6mm; background: #fff; }
-      .zqr-col svg { width: 16mm; height: 16mm; display: block; }
+      .zlbl { font-size: 5.3pt; font-weight: 700; color: #222; }
+      .zval { font-size: 8pt; font-weight: 800; }
+      .zval-mono { font-family: 'Courier New', monospace; font-size: 8.2pt; font-weight: 900; }
+      .ztemp { font-size: 5.5pt; font-weight: 800; text-align: center; padding-top: 0.4mm; letter-spacing: 0.2px; flex-shrink: 0; }
+      .zpeso-strip { display: grid; grid-template-columns: 1fr 0.85fr 1.25fr; gap: 1.2mm; background: #f3f4f6; border: 1pt solid #000; padding: 0.8mm 1.4mm; margin-top: 0.6mm; flex-shrink: 0; }
+      .zpeso-item { display: flex; flex-direction: column; }
+      .zpeso-item span { font-size: 5.2pt; font-weight: 700; }
+      .zpeso-item strong { font-size: 8.4pt; font-weight: 800; font-family: 'Courier New', monospace; }
+      .zpeso-liq strong { font-size: 10.5pt; font-weight: 900; }
+      .zbottom { display: flex; align-items: center; justify-content: space-between; gap: 1.5mm; margin-top: 0.6mm; flex-shrink: 0; }
+      .zbarcode-col { flex: 1; display: flex; flex-direction: column; align-items: center; min-width: 0; }
+      .zbarcode-col svg { max-width: ${barcodeMaxW}mm; width: auto; height: ${barcodeH}mm; display: block; }
+      .zorig { font-size: 5.2pt; font-family: 'Courier New', monospace; font-weight: 700; margin-top: 0.2mm; }
+      .zqr-col { flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0.6pt solid #000; padding: 0.5mm; border-radius: 0.5mm; background: #fff; }
+      .zqr-col svg { width: ${qrSizeMm}mm; height: ${qrSizeMm}mm; display: block; }
     </style>
   </head>
   <body>${cardsHtml}</body>
@@ -466,11 +480,13 @@ export function imprimirEtiquetasZebraAuto(etiquetas, opcoes = {}) {
 
   const iframe = document.createElement('iframe')
   iframe.style.position = 'fixed'
-  iframe.style.right = '0'
-  iframe.style.bottom = '0'
-  iframe.style.width = '0'
-  iframe.style.height = '0'
+  iframe.style.left = '-9999px'
+  iframe.style.top = '0'
+  iframe.style.width = '800px'
+  iframe.style.height = '600px'
   iframe.style.border = '0'
+  iframe.style.opacity = '0'
+  iframe.style.pointerEvents = 'none'
   iframe.setAttribute('aria-hidden', 'true')
   document.body.appendChild(iframe)
 
@@ -643,16 +659,16 @@ export function EtiquetaZebraModal({
   autoPrint = false,
   onClose,
   titulo = 'Etiquetas Térmicas Testeira (Zebra)',
-  subtitulo = 'Preenchimento automático 100% da etiqueta testeira. Ajuste o formato ou a escala abaixo se sua impressora for 300 DPI.',
+  subtitulo = 'Padrão 100 × 70 mm restaurado com código de barras e QR protegidos contra corte. Ajuste o tamanho ou escala se necessário.',
 }) {
   const autoPrintedKeyRef = useRef('')
-  const [testeiraTamanho, setTesteiraTamanho] = useState(() => lerConfigEstacao().testeiraTamanho || 'AUTO')
+  const [testeiraTamanho, setTesteiraTamanho] = useState(() => lerConfigEstacao().testeiraTamanho || '100x70')
   const [testeiraEscalaPct, setTesteiraEscalaPct] = useState(() => Number(lerConfigEstacao().testeiraEscalaPct || 100))
 
   useEffect(() => {
     if (!isOpen) return
     const cfg = lerConfigEstacao()
-    setTesteiraTamanho(cfg.testeiraTamanho || 'AUTO')
+    setTesteiraTamanho(cfg.testeiraTamanho || '100x70')
     setTesteiraEscalaPct(Number(cfg.testeiraEscalaPct || 100))
   }, [isOpen])
 
@@ -661,9 +677,9 @@ export function EtiquetaZebraModal({
     const key = etiquetas.map(x => `${x.ean_caixa || x.ean}-${x.peso_liquido_kg || x.peso_kg}`).join('|')
     if (autoPrintedKeyRef.current !== key) {
       autoPrintedKeyRef.current = key
-      imprimirEtiquetasZebraAuto(etiquetas)
+      imprimirEtiquetasZebraAuto(etiquetas, { testeiraTamanho, testeiraEscalaPct })
     }
-  }, [isOpen, autoPrint, etiquetas])
+  }, [isOpen, autoPrint, etiquetas, testeiraTamanho, testeiraEscalaPct])
 
   const atualizarTesteira = (patch) => {
     if (patch.testeiraTamanho !== undefined) setTesteiraTamanho(patch.testeiraTamanho)
@@ -884,11 +900,13 @@ export function imprimirEtiquetasReservaAuto(etiquetas) {
 
   const iframe = document.createElement('iframe')
   iframe.style.position = 'fixed'
-  iframe.style.right = '0'
-  iframe.style.bottom = '0'
-  iframe.style.width = '0'
-  iframe.style.height = '0'
+  iframe.style.left = '-9999px'
+  iframe.style.top = '0'
+  iframe.style.width = '800px'
+  iframe.style.height = '600px'
   iframe.style.border = '0'
+  iframe.style.opacity = '0'
+  iframe.style.pointerEvents = 'none'
   iframe.setAttribute('aria-hidden', 'true')
   document.body.appendChild(iframe)
 
